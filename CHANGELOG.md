@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- **Phone home pages instead of the Next Page tile (`core/`):** custom apps that don't fit in the home grid's free slots go on pages. Page 1 keeps the stock tiles and the apps that fit after them, and every later page shows up to 16 apps. Down on the bottom row and Up on the top row turn the page (arrow keys, a controller's D-pad or left stick), and the selection stays in its column. The `Next Page (n/N)` tile and the one-free-slot cycling are gone, so the pager tile's Accept issue (#351) cannot occur. `home_status().overflow_mode` reports `"pager"` for more than one page and no longer `"cycle"`.
+
 ## [0.9.1] - 2026-12-20
 
 Full release notes: [`docs/releases/v0.9.1.md`](docs/releases/v0.9.1.md).

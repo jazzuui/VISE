@@ -23,7 +23,7 @@ recreation; hook/runtime reset restores the default. No other home-field offsets
 
 Repeated peeks of an Accept record queue one pending app launch. Queue drain, another live
 event, a changed input index, or a fully polled app permits a later launch even when the script
-reuses its event buffer. Pager repeats are consumed without advancing again.
+reuses its event buffer.
 
 | Surface | State | Missing piece |
 |---|---|---|
@@ -64,8 +64,9 @@ local function focused_name()
 end
 ```
 
-- `home_apps()` returns the populated slots in grid order, including locked
-  tiles and the pager when present. `unlocked_apps()` filters out locked rows.
+- `home_apps()` returns the populated slots of the page shown in grid order,
+  including locked tiles. On a later page every slot is an app of ours
+  (`custom`). `unlocked_apps()` filters out locked rows.
   Both return dense Luau arrays. Each row has `id`, `tile_id`, `label_hash`,
   zero-based `slot`, `custom`, `locked` and optional `display_name`. A clone's
   registration ID distinguishes it from the stock tile with the same `tile_id`.
@@ -76,13 +77,15 @@ end
   it. Before the first focus event, after focus loss or Back, or while inputs
   are disabled, the result is `false, "not_found"` on a readable grid.
 - `home_status()` reports `free_slots` before custom tiles, zero-based
-  `page_index`, `page_count` and `overflow_mode` (`"none"`, `"cycle"` or `"pager"`).
+  `page_index`, `page_count` and `overflow_mode`: `"pager"` when the apps take
+  more than one page, else `"none"`. `"cycle"` (the one-free-slot cycling
+  before full pages) is no longer reported.
 - `open_app(id_or_name)` accepts a numeric registration ID or the string key
   passed to `app_add`. With home inputs active it queues one launch for an
   unlocked ordinary custom app, including one on another page. The registering
   script consumes it with `app_poll` or `GameUI.update()`. The caller gains no
   ownership. An unknown key returns `not_found`. A locked app returns `unavailable`.
-  Stock tiles, the pager and clones return `not_supported` by ID. Manual clone
+  Stock tiles and clones return `not_supported` by ID. Manual clone
   launches still work. The verified event reader at RVA `0x044D1130` copies a
   record via `0x04035E90`. The select producer at `0x02325920` uses hash
   `0x26D96F23`. The home launch delegate expects `0xE15DE0A1` and reads the
@@ -205,23 +208,43 @@ the phone's own fill window**.
   template scan is bounded by count (at most 64). `new_array` `0x140AEB590` is byte-checked but not
   called. `_REGISTER_TYPE` is not called (the script registers the type and fields at each open), and
   no GC handle is made (the notify makes its own). At most 32 custom apps of ours are tracked.
-- **One free slot.** One eligible app gets a normal tile. With two or more,
-  move focus off the tile and back to see the next app. The focus label shows
-  the position when it fits, for example `Courier (2/3)`. Accept opens that
-  app as usual. The same wrapper cycles through registration order and wraps
-  to the first app. Removing apps down to one restores the ordinary tile.
-  With zero free slots the bridge leaves the stock grid intact.
-- **Automatic multipage pagination.** When total eligible custom apps fit in the home grid's free
-  slots (`room - stock_count`), VISE places every app directly in deterministic registration order
-  with no extra tiles or UI chrome. When more custom apps are registered than fit in a single page
-  (and at least 2 free slots exist), VISE reserves the first custom slot for a native
-  `Next Page (2/N)` switcher tile (reusing a valid stock icon key) and pages the remaining
-  `free_slots - 1` slots per page across up to 32 custom apps. All `free_slots` VM tile wrappers are
-  allocated once inside the fill window (unused slots on a partial page stay parked in the GC-scanned
-  array storage), so clicking the pager tile cycles `1 -> 2 -> ... -> N -> 1` in place with zero VM
-  allocations outside the fill window, preserving app icons, labels, lock state, notification dots,
-  and launch callbacks. Dynamically removing apps clamps the active page index and collapses back to
-  single-page mode (removing the pager tile) once the count fits on one page again.
+- **Pages.** When the eligible custom apps fit in the home grid's free slots (`room - stock_count`),
+  VISE places every app directly in deterministic registration order with no extra tiles. With more,
+  the apps go on pages. Page 1 is the stock tiles and as many apps as fit after them. Every later
+  page shows up to `room` (16) apps of ours from slot 0, written over the stock tiles while it is up:
+  only the six fields VISE writes (id, label, icon, dot, enabled, pulse). The stock fields are kept
+  and written back on page 1, with a dot the script changed meanwhile.
+- **Turning a page.** Down while the focus is on the grid's bottom row shows the next page, and Up
+  on its top row the one before. The keys are the arrow keys (`GetAsyncKeyState`, while the game
+  window is in front) and a controller's D-pad or its left stick past half way and more up or down
+  than sideways (XInput, through the XInput module the title loaded, read only while the open home
+  has more than one page). The press arms the turn, and the page turns five ticks after the key comes
+  up unless the focus moved meanwhile, so the view takes the press on the old page first. Nothing
+  turns while an overlay holds the phone, while home inputs are off, or after a launch until the next
+  focus. A fill always shows page 1, and removing apps clamps the page and returns to one page once
+  they fit.
+- **Page turn writes.** A turn empties the grid list (count 0, changes +1, then the
+  `_EVENTS_UI_NOTIFY_ARRAY_CLEARED` implementation `0x145A74BB0` itself, not the native `0x1444CC860`
+  VISE hooks, so no fill window opens) and appends the page's tiles again, one append notify per
+  tile. The view then builds its tiles anew and sends real focus events; a list shrunk in place lost
+  the view's focus. All wrappers of a paged home are allocated inside the fill window (unused ones
+  stay parked in the GC-scanned array storage), so turns never allocate.
+  An unavailable stock app's faded look stays with its wrapper, whatever its item says, so on a later
+  page a faded wrapper in sight trades places with a parked unfaded one through the array store
+  `0x143DFDBB0` (it card-marks), and page 1 puts the fill's order back. Page turns leave the home's
+  fill and clear generations alone (`screen_state()` sees no new fill).
+- **The column on a turn.** Down from the bottom row lands on the new page's top row and Up from
+  the top row on its bottom row, in the column the turn came from (on the page's last tile when that
+  column is short). After the refill, the view's focus reset (the call at `0x1457CEFB6`) asks the
+  focus pick `0x14232F000` for the panel's first tile. A detour on the pick, for that caller only,
+  changes the result to the tile in the turn's column, once per turn and within a second. The pick's
+  result is 24 bytes: the tile widget, its child index, -1, the position and -1; on the phone grid's
+  panel class (vtable `0x14631B7F0`, children count `+0x16C`, array `+0x170`, a tile's parent at
+  `+0x70`) the position is the child index. The reset then focuses the tile and stores the position
+  at the navigator's `+0x19C/+0x1A0`, which the arrow keys move from. The hook goes in only when the
+  reset's pick and focus calls (49 bytes at `0x1457CEFA7`) match 1.0.2.1; without it a turn lands on
+  the first tile. When no focus event follows a turn within 30 ticks, VISE takes the tile the reset
+  focused as focused.
 - **API.** `phone.app_add(name, label, icon_key)` returns a stable synthetic ID. Pass a
   nonzero key from `picture_load` or a known title asset. The C bridge returns
   `UNAVAILABLE` with the assigned ID if the home is closed. The Lua bridge returns

@@ -7774,12 +7774,12 @@ type ViseGameUiPhoneApp = {
 }
 type ViseGameUiPhoneHome = {
     free_slots: number, page_index: number, page_count: number,
-    overflow_mode: "none" | "cycle" | "pager",
+    overflow_mode: "none" | "cycle" | "pager", -- "pager": more than one page; "cycle" is no longer reported
 }
 type ViseGameUiPhoneMessage = { slot: number, message_hash: number, thread_hash: number, state: number }
 
 type ViseGameUiPhoneApi = {
-    -- Up to 32 apps. With one free slot, move focus away and back to cycle.
+    -- Up to 32 apps. Apps past the free slots go on pages (Down on the bottom row, Up on the top row).
     app_add: (id: string, label: string?, icon_key: ViseGameUiKey?, stock_id: number?) -> (number | boolean, string?),
     app_remove: (id: number) -> (boolean, string?),
     app_poll: (id: number) -> (number | boolean, string?),
