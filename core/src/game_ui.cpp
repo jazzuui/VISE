@@ -4255,8 +4255,14 @@ void pause_visibility_thunk(void* user) noexcept
     }
     if (!call.runtime->image_base)
         return;
-    const auto* const manager = reinterpret_cast<const uint8_t*>(
-        static_cast<uintptr_t>(call.runtime->image_base + 0x0999ABD8u));
+    // 0x0999ABD8 holds a pointer to the HUD screen manager; it is not the
+    // manager itself (read from memory in game, 1.0.2.1: it pointed into the
+    // image at 0x074F5B70, whose +0x20/+0x28 held the 29-entry table).
+    const auto* const manager = static_cast<const uint8_t*>(read_pointer(
+        reinterpret_cast<const void*>(static_cast<uintptr_t>(call.runtime->image_base)),
+        0x0999ABD8u));
+    if (!manager)
+        return;
     uint16_t count = 0u;
     std::memcpy(&count, manager + 0x28u, sizeof(count));
     const auto* const entries = static_cast<const uint8_t*>(read_pointer(manager, 0x20u));
@@ -4266,14 +4272,17 @@ void pause_visibility_thunk(void* user) noexcept
         const auto* const entry = entries + static_cast<std::size_t>(i) * 0x10u;
         if (read_u32(entry, 0u) != 0x01C46AD2u)
             continue;
-        const void* const component = read_pointer(entry, 8u);
+        const auto* const component = static_cast<const uint8_t*>(read_pointer(entry, 8u));
         if (!component)
             return;
-        // Live 1.0.2.1 visibility predicate at 0x052295A0.
+        // The live 1.0.2.1 visibility predicate at 0x052295A0 reads +0x1C/+0x20/+0x22
+        // of what the component's vtable slot +0x28 returns (0x04DF8430:
+        // lea rax,[rcx+18h]), so +0x34/+0x38/+0x3A of the pointer the table holds.
+        // In game the state byte is 1 during play and 2 while the menu is shown.
         uint16_t hidden = 0u;
-        std::memcpy(&hidden, static_cast<const uint8_t*>(component) + 0x20u, sizeof(hidden));
-        const uint32_t visibility = read_u32(component, 0x1Cu);
-        call.open = read_u8(component, 0x22u) == 2u && hidden == 0u &&
+        std::memcpy(&hidden, component + 0x38u, sizeof(hidden));
+        const uint32_t visibility = read_u32(component, 0x34u);
+        call.open = read_u8(component, 0x3Au) == 2u && hidden == 0u &&
                     ((visibility & 2u) != 0u || (visibility & 1u) == 0u);
         return;
     }
@@ -4330,6 +4339,7 @@ void pause_clear_focus(GameUiRuntime& runtime, bool closing, void* keep_widget =
         runtime.pause_open = false;
         runtime.pause_router = nullptr;
         runtime.pause_router_counts.fill(0u);
+        runtime.pause_router_stamp_pending = false;
     }
 }
 
@@ -18072,6 +18082,7 @@ extern "C" void VISE_CALL game_ui_pause_send(void* widget, void* message) noexce
                     if (pause_router_counts(PauseRouteScope::current, counts)) {
                         runtime->pause_router = PauseRouteScope::current;
                         runtime->pause_router_counts = counts;
+                        runtime->pause_router_stamp_pending = true;
                         runtime->pause_focus_live = true;
                     } else if (runtime->pause_router &&
                                pause_router_counts(runtime->pause_router, counts) &&
@@ -18209,9 +18220,21 @@ extern "C" int VISE_CALL game_ui_pause_route(void* router, void* event) noexcept
         const PauseRouteScope scope(router);
         result = original(router, event);
     }
-    if (runtime && !pause_is_open(*runtime)) {
+    if (runtime) {
+        const bool still_open = pause_is_open(*runtime);
         std::lock_guard<std::mutex> guard(runtime->pause_mutex);
-        pause_clear_focus(*runtime, true);
+        if (!still_open) {
+            pause_clear_focus(*runtime, true);
+        } else if (runtime->pause_router_stamp_pending && runtime->pause_router == router) {
+            // The router rebinds the focused row's commands while it moves
+            // focus: in game its second binding list reads 0 at FocusGained and
+            // its settled count once this dispatch returns, which is what a
+            // later Accept through it reads. Stamp the settled counts.
+            runtime->pause_router_stamp_pending = false;
+            std::array<uint32_t, 3> counts{};
+            if (runtime->pause_focus_live && pause_router_counts(router, counts))
+                runtime->pause_router_counts = counts;
+        }
     }
     return result;
 }
@@ -18858,6 +18881,7 @@ bool init_game_ui(
         runtime.pause_focus_live = false;
         runtime.pause_router = nullptr;
         runtime.pause_router_counts.fill(0u);
+        runtime.pause_router_stamp_pending = false;
         runtime.next_pause_id = 0x4C415200u;
     }
     {

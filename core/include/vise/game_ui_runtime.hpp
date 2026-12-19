@@ -380,6 +380,8 @@ struct GameUiRuntime {
     bool pause_focus_live = false;
     void* pause_router = nullptr; // original router delivering focus, never an Accept guess
     std::array<uint32_t, 3> pause_router_counts{};
+    // Focus came inside the router's dispatch: restamp its counts when it returns.
+    bool pause_router_stamp_pending = false;
     int32_t (*pause_on_select)(void* user, uint32_t row_id) noexcept = nullptr;
     int32_t (*pause_on_command)(void* user, uint32_t row_id, uint32_t kind,
                                 uint64_t event_rva, void* router, void* event) noexcept = nullptr;

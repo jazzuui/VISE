@@ -14,6 +14,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - **Phone rows without their section header (`core/`, `plugins/luau/`):** `vise.gameui.phone.label_rows(hash, true, false)` (C `phone_label_rows(hash, 2)`) shows the first plug-in row while keeping its section header hidden, so a script's row sits right under the stock rows with no blank header gap. `label_rows(hash, true)` (header shown) is unchanged.
 
+### Fixed
+
+- **Pause menu rows never took Accept (`core/src/game_ui.cpp`, #344):** two of the Accept gates added for #328 never passed on 1.0.2.1, so every plugin (`register_pause_entry`) and script (`pause.row_add`) row's Accept fell through to the cloned stock row's action (Settings by default). The visibility check read the slot at `0x0999ABD8` as the HUD screen manager, but the slot holds the manager's pointer, and it read the `PauseMenu` component's fields at `+0x1C`/`+0x20`/`+0x22`, which `0x052295A0` counts from component `+0x18` (what vtable slot `+0x28`, `0x04DF8430`, returns); it now follows the pointer and reads `+0x34`/`+0x38`/`+0x3A` (state `1` during play, `2` with the menu shown, read in game). The router's binding counts were stamped at FocusGained, while the router has its second binding list empty (`(2,0,1)` in game), so they never matched the Accept's `(2,2,1)`; the stamp is now taken when the dispatch that delivered the focus returns.
+
 ## [0.9.0] - 2026-12-19
 
 Full release notes: [`docs/releases/v0.9.0.md`](docs/releases/v0.9.0.md).

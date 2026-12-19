@@ -381,6 +381,7 @@ struct PauseSettingsFake {
     int pause_route_calls = 0;
     bool pause_visible = true;
     bool close_on_route = false;
+    bool rebind_on_focus = false; // empty the router's +0x1C list while focus moves, as in game
     void* focus_widget = nullptr;
     void* focus_message = nullptr;
     void* nested_focus_widget = nullptr;
@@ -434,13 +435,25 @@ void fake_pause_send(void*, void*)
     }
 }
 
-int fake_pause_route(void*, void*)
+int fake_pause_route(void* router, void*)
 {
     ++g_ps.pause_route_calls;
     if (g_ps.focus_widget) {
         void* const widget = g_ps.focus_widget;
         g_ps.focus_widget = nullptr;
+        // In game the router empties its second binding list while it moves
+        // focus and refills it with the new row's commands before returning.
+        auto* const bindings = g_ps.rebind_on_focus && router
+            ? static_cast<uint8_t*>(router) + 0x1Cu : nullptr;
+        uint32_t bound = 0u;
+        if (bindings) {
+            const uint32_t empty = 0u;
+            std::memcpy(&bound, bindings, sizeof(bound));
+            std::memcpy(bindings, &empty, sizeof(empty));
+        }
         game_ui_pause_send(widget, g_ps.focus_message);
+        if (bindings)
+            std::memcpy(bindings, &bound, sizeof(bound));
     }
     if (g_ps.close_on_route)
         g_ps.pause_visible = false;
@@ -4207,14 +4220,20 @@ bool test_pause_visibility_predicate()
     configure_runtime(runtime, nullptr);
     (void)make_game_ui_api(runtime);
     set_fake_pause_trampolines(true);
+    // Live 1.0.2.1 (read from memory in game): the image slot at 0x0999ABD8
+    // holds a pointer to the HUD screen manager, whose 16-byte entries are at
+    // +0x20 and their u16 count at +0x28.
+    alignas(8) std::array<uint8_t, 0x40> slot{};
     alignas(8) std::array<uint8_t, 0x40> manager{};
     alignas(8) std::array<uint8_t, 0x10> entry{};
-    alignas(8) std::array<uint8_t, 0x40> component{};
-    runtime.image_base = reinterpret_cast<uintptr_t>(manager.data()) - 0x0999ABD8u;
+    alignas(8) std::array<uint8_t, 0x48> component{};
+    runtime.image_base = reinterpret_cast<uintptr_t>(slot.data()) - 0x0999ABD8u;
     const uint16_t one = 1u;
     const uint32_t pause_hash = 0x01C46AD2u;
+    void* manager_pointer = manager.data();
     void* entries = entry.data();
     void* widget = component.data();
+    std::memcpy(slot.data(), &manager_pointer, sizeof(manager_pointer));
     std::memcpy(manager.data() + 0x20u, &entries, sizeof(entries));
     std::memcpy(manager.data() + 0x28u, &one, sizeof(one));
     std::memcpy(entry.data(), &pause_hash, sizeof(pause_hash));
@@ -4224,18 +4243,43 @@ bool test_pause_visibility_predicate()
         return runtime.pause_open;
     };
     CHECK(!probe()); // Component state must be 2.
-    component[0x22u] = 2u;
+    component[0x3Au] = 2u;
     CHECK(probe());
-    component[0x20u] = 1u;
+    component[0x38u] = 1u;
     CHECK(!probe());
-    component[0x20u] = 0u;
+    component[0x38u] = 0u;
     for (uint32_t visibility = 0u; visibility < 8u; ++visibility) {
-        std::memcpy(component.data() + 0x1Cu, &visibility, sizeof(visibility));
+        std::memcpy(component.data() + 0x34u, &visibility, sizeof(visibility));
         CHECK(probe() == ((visibility & 2u) != 0u || (visibility & 1u) == 0u));
     }
-    component[0x1Cu] = 0u;
-    component[0x38u] = 1u; // Old, unverified doc offsets must not gate visibility.
+    // The bytes read in game: the screen's own hash at +0x30, visibility 0x188,
+    // hidden 0, and state 1 during play, 2 with the pause menu shown.
+    const uint64_t live_hash_visibility = 0x0000018801C46AD2ull;
+    std::memcpy(component.data() + 0x30u, &live_hash_visibility, sizeof(live_hash_visibility));
+    component[0x3Au] = 1u;
+    CHECK(!probe());
+    component[0x3Au] = 2u;
     CHECK(probe());
+    // 0x052295A0's own +0x1C/+0x20/+0x22 count from component +0x18 (vtable
+    // slot +0x28, 0x04DF8430, returns this + 0x18): read from the table's
+    // pointer they do not gate visibility.
+    component[0x3Au] = 1u;
+    component[0x22u] = 2u;
+    CHECK(!probe());
+    component[0x20u] = 0x80u;
+    component[0x3Au] = 2u;
+    CHECK(probe());
+    component[0x20u] = 0u;
+    // The slot holds the manager's pointer: a table laid out at the slot itself
+    // is not read (its component would pass the old offsets).
+    void* const no_manager = nullptr;
+    std::memcpy(slot.data(), &no_manager, sizeof(no_manager));
+    std::memcpy(slot.data() + 0x20u, &entries, sizeof(entries));
+    std::memcpy(slot.data() + 0x28u, &one, sizeof(one));
+    CHECK(!probe());
+    std::memcpy(slot.data(), &manager_pointer, sizeof(manager_pointer));
+    CHECK(probe());
+    component[0x22u] = 0u;
     entry[0] ^= 1u;
     CHECK(!probe());
     entry[0] ^= 1u;
@@ -4253,6 +4297,142 @@ bool test_pause_visibility_predicate()
 #endif
     runtime.image_base = 0u;
     CHECK(!probe());
+    set_fake_pause_trampolines(false);
+    return true;
+}
+
+// Accept on a plugin row and on a script row through VISE's own visibility
+// reading of the screen table (no pause_is_open stand-in). With the table
+// misread, every row's Accept fell through to the cloned stock row (#344).
+bool test_pause_accept_with_screen_table()
+{
+    reset_fake();
+    game_ui_page_events_reset();
+    GameUiRuntime runtime{};
+    configure_runtime(runtime, nullptr);
+    alignas(8) std::array<uint8_t, 0x40> slot{};
+    alignas(8) std::array<uint8_t, 0x40> manager{};
+    alignas(8) std::array<uint8_t, 0x10> entry{};
+    alignas(8) std::array<uint8_t, 0x48> component{};
+    runtime.image_base = reinterpret_cast<uintptr_t>(slot.data()) - 0x0999ABD8u;
+    const uint16_t one = 1u;
+    const uint32_t pause_hash = 0x01C46AD2u;
+    void* manager_pointer = manager.data();
+    void* entries = entry.data();
+    void* screen = component.data();
+    std::memcpy(slot.data(), &manager_pointer, sizeof(manager_pointer));
+    std::memcpy(manager.data() + 0x20u, &entries, sizeof(entries));
+    std::memcpy(manager.data() + 0x28u, &one, sizeof(one));
+    std::memcpy(entry.data(), &pause_hash, sizeof(pause_hash));
+    std::memcpy(entry.data() + 8u, &screen, sizeof(screen));
+    const uint64_t live_hash_visibility = 0x0000018801C46AD2ull;
+    std::memcpy(component.data() + 0x30u, &live_hash_visibility, sizeof(live_hash_visibility));
+    const auto show_pause_menu = [&](bool shown) {
+        component[0x3Au] = static_cast<uint8_t>(shown ? 2u : 1u);
+    };
+    show_pause_menu(false);
+
+    runtime.pause_symbols_ok = true;
+    runtime.page_ready = true;
+    game_ui_set_pause_ready(runtime, true);
+    const auto* api = make_game_ui_api(runtime);
+    set_fake_pause_trampolines(true);
+    uint32_t plugin_row = 0u;
+    CHECK(game_ui_pause_plugin_row_add(runtime, "Plugin row", &plugin_row) == VISE_OK);
+    uint32_t script_row = 0u;
+    CHECK(api->pause_row_add(api->ctx, "Script row", &script_row) == VISE_OK);
+    CHECK(runtime.pause_rows[0].id == plugin_row && runtime.pause_rows[1].id == script_row);
+
+    struct Harness {
+        uint32_t row = 0u;
+        int selects = 0;
+    } harness{plugin_row, 0};
+    game_ui_set_pause_callbacks(
+        runtime,
+        [](void* user, uint32_t row_id) noexcept -> int32_t {
+            auto& h = *static_cast<Harness*>(user);
+            if (row_id != h.row)
+                return 0;
+            ++h.selects;
+            return 1;
+        },
+        nullptr, nullptr, &harness);
+
+    alignas(8) std::array<uint8_t, 0x200> plugin_widget{};
+    alignas(8) std::array<uint8_t, 0x200> script_widget{};
+    void* row_vtable = reinterpret_cast<void*>(static_cast<uintptr_t>(
+        runtime.image_base + 0x6310470u));
+    std::memcpy(plugin_widget.data(), &row_vtable, sizeof(row_vtable));
+    std::memcpy(script_widget.data(), &row_vtable, sizeof(row_vtable));
+    const auto attach = [&]() {
+        runtime.pause_rows[0].widget = plugin_widget.data();
+        runtime.pause_rows[1].widget = script_widget.data();
+    };
+    const auto message = [&](uint32_t rva) { return runtime.image_base + rva; };
+    uint64_t focus = message(0x6317300u);
+    uint64_t accept = message(0x6318160u);
+    uint64_t navigate = message(0x63179F0u); // the Down press's event in game
+    alignas(8) std::array<uint8_t, 0x38> router{};
+    const uint32_t binding_counts[3] = {2u, 2u, 1u}; // as read in game
+    std::memcpy(router.data() + 0x0Cu, &binding_counts[0], sizeof(uint32_t));
+    std::memcpy(router.data() + 0x1Cu, &binding_counts[1], sizeof(uint32_t));
+    std::memcpy(router.data() + 0x2Cu, &binding_counts[2], sizeof(uint32_t));
+    // In game the pause list's router delivers a row's focus inside its own
+    // dispatch of the navigation event, and the Accept comes through it too.
+    // While it moves focus its second binding list reads 0: (2,0,1) at
+    // FocusGained, (2,2,1) again once the dispatch returns and at the Accept.
+    g_ps.rebind_on_focus = true;
+    const auto focus_row = [&](void* widget) {
+        g_ps.focus_widget = widget;
+        g_ps.focus_message = &focus;
+        (void)game_ui_pause_route(router.data(), &navigate);
+    };
+
+    // Shown: the plugin row's Accept reaches on_select and is consumed.
+    show_pause_menu(true);
+    attach();
+    focus_row(plugin_widget.data());
+    CHECK(runtime.pause_open && runtime.pause_focus_live && runtime.pause_focused == 0);
+    CHECK((runtime.pause_router_counts == std::array<uint32_t, 3>{2u, 2u, 1u}));
+    CHECK(runtime.pause_router == router.data() && !runtime.pause_router_stamp_pending);
+    const int routed = g_ps.pause_route_calls;
+    CHECK(game_ui_pause_route(router.data(), &accept) == 1);
+    CHECK(harness.selects == 1 && g_ps.pause_route_calls == routed);
+
+    // The same router address bound for another list (the Settings page's
+    // router read (10,2,1) in game) is not the focus's router any more.
+    focus_row(plugin_widget.data());
+    const uint32_t other_list = 10u;
+    std::memcpy(router.data() + 0x0Cu, &other_list, sizeof(other_list));
+    CHECK(game_ui_pause_route(router.data(), &accept) == 7);
+    CHECK(harness.selects == 1 && runtime.pause_focused == -1);
+    std::memcpy(router.data() + 0x0Cu, &binding_counts[0], sizeof(uint32_t));
+
+    // Shown: the script row's Accept opens its page instead of the stock row's.
+    focus_row(script_widget.data());
+    CHECK(runtime.pause_focused == 1 && runtime.pause_focus_live);
+    CHECK(game_ui_pause_route(router.data(), &accept) == 1);
+    CHECK(g_fake.page_push_calls == 1 && runtime.pause_rows[1].page != 0u);
+    CHECK(harness.selects == 1);
+    CHECK(api->pause_row_remove(api->ctx, script_row) == VISE_OK);
+    game_ui_page_events_reset();
+
+    // During play (state 1) the same presses go to the game, and focus is not kept.
+    show_pause_menu(false);
+    attach();
+    focus_row(plugin_widget.data());
+    CHECK(!runtime.pause_open && runtime.pause_focused == -1 && !runtime.pause_focus_live);
+    CHECK(game_ui_pause_route(router.data(), &accept) == 7);
+    CHECK(harness.selects == 1);
+
+    // Shown again: a fresh focus arms Accept once more.
+    show_pause_menu(true);
+    attach();
+    focus_row(plugin_widget.data());
+    CHECK(game_ui_pause_route(router.data(), &accept) == 1);
+    CHECK(harness.selects == 2);
+
+    game_ui_set_pause_callbacks(runtime, nullptr, nullptr, nullptr, nullptr);
     set_fake_pause_trampolines(false);
     return true;
 }
@@ -9628,7 +9808,8 @@ int main()
         !test_prompt_action_and_picture_source() || !test_prompt_without_natives() || !test_notice_refusal_frees() ||
         !test_pause_settings_validation() || !test_settings_value_change_and_section_count() ||
         !test_pause_parser_detour() || !test_pause_parser_other_arrays() ||
-        !test_pause_visibility_predicate() || !test_pause_luau_router_gate() ||
+        !test_pause_visibility_predicate() || !test_pause_accept_with_screen_table() ||
+        !test_pause_luau_router_gate() ||
         !test_pause_stock_icons() ||
         !test_mission_flag_get() ||
         !test_null_ctx_and_out_param_zeroing() ||

@@ -56,11 +56,20 @@ also clears the custom focus index. Both native and Luau Accept routing require
 a visible PauseMenu and a router captured while its original dispatch delivers
 focus to an attached custom row. An Accept never establishes router ownership.
 Custom-page commands require the same router. The router's three binding-list
-counts must also match its focus-time stamp.
+counts must also match its stamp, taken when the router's dispatch that
+delivered the focus returns: while it moves focus the router's second binding
+list is empty (`(2,0,1)` at FocusGained in game, `(2,2,1)` before and after).
 Returning from a custom page restores the index but requires fresh focus to arm Accept.
 Closing Pause clears focus, router ownership, and cached widget pointers,
 including on the game-thread tick.
-The visibility check uses the live `0x052295A0` layout (`+0x1C`, `+0x20`, `+0x22`).
+The visibility check reads the HUD screen manager through the pointer at
+`0x0999ABD8` (the slot holds the manager's address; it is not the manager), finds
+`PauseMenu` (`0x01C46AD2`) in the table at manager `+0x20` (count `u16` at `+0x28`),
+and applies the `0x052295A0` predicate to the entry's component: visibility bits
+`+0x34`, hidden `+0x38`, state `+0x3A` (2 while shown). `0x052295A0` itself reads
+them as `+0x1C`, `+0x20`, `+0x22` of what the component's vtable slot `+0x28`
+returns (`0x04DF8430`: `lea rax,[rcx+18h]`, so component `+0x18`). Read in game
+on 2026-12-19; see [world-time-density](../re-deep/world-time-density-1.0.2.1.md#2-pause).
 
 ## Settings rows
 
