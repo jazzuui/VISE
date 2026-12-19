@@ -4151,10 +4151,16 @@ bool test_pause_parser_detour()
 bool test_pause_parser_grid_look_alike()
 {
     reset_fake();
-    g_archives = {};
     GameUiRuntime runtime{};
     configure_runtime(runtime, nullptr);
-    runtime.log = &capture_log;
+    std::vector<std::string> logs;
+    runtime.log = [](void* user, const char* text) noexcept {
+        try {
+            static_cast<std::vector<std::string>*>(user)->emplace_back(text ? text : "");
+        } catch (...) {
+        }
+    };
+    runtime.log_user = &logs;
     runtime.pause_symbols_ok = true;
     runtime.pause_ready = true;
     game_ui_set_override_ready(runtime, false);
@@ -4198,7 +4204,7 @@ bool test_pause_parser_grid_look_alike()
     CHECK(runtime.pause_source_next.load() == 0u);
     CHECK(runtime.pause_ready.load());
     bool reported = false;
-    for (const auto& line : g_archives.logs)
+    for (const auto& line : logs)
         reported = reported || line.find("left alone") != std::string::npos;
     CHECK(reported);
 
