@@ -13,7 +13,13 @@ before the parser, and the attached widget tree is walked to map our copies.
   when the `+0x1A` array flag is set). It requires six rows with at least one child each, then asks the
   title's own attribute lookup (`0x44FDF0`, `add rcx,8; jmp`) for the seventh child's `type` and
   requires `rage__fwuiStackPanel`. The row child counts vary (5,4,5,5,5,4,5 here), so homogeneity is
-  not part of the match. The detour also matches nested parse calls. The array parser is called twice
+  not part of the match. The element's own item, its parent at `+0x28` (the title's `insert_after`,
+  `0x4FB59E0`, copies that link), must be a `rage__fwuiStackPanel` too. A screen loaded at boot has a
+  look-alike, the `Children` of a `rage__fwuiGrid` with the same seven-child shape. A row copied into
+  it doubled the phone home's app-name pill whenever a row existed before that screen loaded (e.g. one
+  added at plugin load). That list is left alone and logged
+  `game ui pause parser: a list shaped like the pause list, not in a stack panel, left alone element=...`
+  (up to four times). The detour also matches nested parse calls. The array parser is called twice
   for the same source element (a sizing pass and a fill pass), so an element that already got its copy
   is remembered and skipped; without that the list grew by two rows per opening. When the parser sees
   a 6..9-child candidate it logs

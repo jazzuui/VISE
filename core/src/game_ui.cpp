@@ -4209,6 +4209,8 @@ constexpr std::size_t pause_max_rows = 4u;
 constexpr std::size_t settings_max_rows = 8u;
 constexpr std::size_t source_first_child_offset = 0x48u;
 constexpr std::size_t source_next_sibling_offset = 0x30u;
+// The node's parent, as the title's insert_after (0x4FB59E0) links it.
+constexpr std::size_t source_parent_offset = 0x28u;
 constexpr uint32_t source_rows_before_settings = 5u;
 constexpr std::size_t widget_child_count_offset = row_children_count_offset;
 constexpr std::size_t widget_child_array_offset = row_children_array_offset;
@@ -4850,6 +4852,7 @@ struct PauseSourceProbe {
     uint32_t children = 0u;
     void* settings = nullptr; // the sixth child: the row ours are copied from
     void* stack = nullptr;    // the seventh child, when the six before it are rows
+    void* item = nullptr;     // the item whose Children array the element is
 };
 
 void pause_source_probe_thunk(void* user) noexcept
@@ -4858,12 +4861,13 @@ void pause_source_probe_thunk(void* user) noexcept
     // The pause list is six row items followed by the hidden stack panel. The
     // six rows are all copied from the Settings row, so they have the same
     // source child count; that homogeneity is a cheap first filter. The real
-    // discriminator is the seventh child's `type` attribute: every other
-    // seven-child list during boot is seven rows, this one ends in a
-    // rage__fwuiStackPanel.
+    // discriminators are `type` attributes: the seventh child is a
+    // rage__fwuiStackPanel, and so is the item whose Children array this is
+    // (pause_list_shape).
     probe.children = source_child_count(probe.element);
     if (probe.children != 7u)
         return;
+    probe.item = read_pointer(probe.element, source_parent_offset);
 
     // Six row children; their own child counts vary between builds (5,4,5,5,
     // 5,4,5 here), so only require a real row subtree. The stack-panel type
@@ -4890,13 +4894,38 @@ PauseSourceProbe probe_pause_source(void* element) noexcept
         probe.children = 0u;
         probe.settings = nullptr;
         probe.stack = nullptr;
+        probe.item = nullptr;
     }
     return probe;
 }
 
-bool is_pause_list_shape(GameUiRuntime& runtime, const PauseSourceProbe& probe) noexcept
+// The pause list is the Children array of a rage__fwuiStackPanel item. A screen
+// the title loads at boot has a look-alike: the Children array of a
+// rage__fwuiGrid, also seven children ending in a stack panel. That one is not
+// the pause list, and a row copied into it doubles the phone home's app-name
+// pill (a second, circle-wide shape over the pill). The pause menu's own list
+// is read each time the menu opens.
+enum class PauseListShape { none, look_alike, pause_list };
+
+PauseListShape pause_list_shape(GameUiRuntime& runtime, const PauseSourceProbe& probe) noexcept
 {
-    return probe.stack && pause_source_is_stack(runtime, probe.stack);
+    if (!probe.stack || !pause_source_is_stack(runtime, probe.stack))
+        return PauseListShape::none;
+    if (probe.item && pause_source_is_stack(runtime, probe.item))
+        return PauseListShape::pause_list;
+    return PauseListShape::look_alike;
+}
+
+void report_pause_look_alike(GameUiRuntime& runtime, void* element) noexcept
+{
+    if (runtime.pause_look_alike_reports.fetch_add(1u, std::memory_order_relaxed) >= 4u)
+        return;
+    char text[200] = {};
+    std::snprintf(text, sizeof(text),
+                  "game ui pause parser: a list shaped like the pause list, not in a stack "
+                  "panel, left alone element=%p",
+                  element);
+    report(runtime, text);
 }
 
 bool widget_class_is(GameUiRuntime& runtime, void* widget, uint32_t rva) noexcept
@@ -17932,7 +17961,10 @@ extern "C" void VISE_CALL game_ui_pause_parse_array(
         return;
     }
     const auto probe = probe_pause_source(element);
-    if (!is_pause_list_shape(*runtime, probe)) {
+    const PauseListShape shape = pause_list_shape(*runtime, probe);
+    if (shape == PauseListShape::look_alike)
+        report_pause_look_alike(*runtime, element);
+    if (shape != PauseListShape::pause_list) {
         original(parser, element, destination);
         return;
     }

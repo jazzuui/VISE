@@ -376,6 +376,9 @@ struct PauseSettingsFake {
     int pause_inserts = 0;
     int pause_parse_calls = 0;
     std::array<std::array<uint8_t, 0x68>, 8> pause_copies_storage{};
+    // The element the fake type lookup calls a rage__fwuiGrid (every other one is a
+    // rage__fwuiStackPanel).
+    const void* grid_element = nullptr;
     int pause_attach_calls = 0;
     int pause_send_calls = 0;
     int pause_route_calls = 0;
@@ -475,11 +478,12 @@ struct FakePauseAttribute {
     uint8_t kind = 0; // 0 = string value, at attr+0x10
 };
 
-void* fake_pause_find_attribute(void*, const char* name)
+void* fake_pause_find_attribute(void* element, const char* name)
 {
     static const char stack_type[] = "rage__fwuiStackPanel";
+    static const char grid_type[] = "rage__fwuiGrid";
     static FakePauseAttribute attr{};
-    attr.text = stack_type;
+    attr.text = element && element == g_ps.grid_element ? grid_type : stack_type;
     return name && std::strcmp(name, "type") == 0 ? &attr : nullptr;
 }
 
@@ -4099,6 +4103,9 @@ bool test_pause_parser_detour()
             putptr(leaves[i][j].data(), 0x30u, leaves[i][j + 1u].data());
     }
     putptr(source.data(), 0x48u, children[0].data());
+    // The list is the Children array of a stack panel item (its parent, +0x28).
+    alignas(8) std::array<uint8_t, 0x68> item{};
+    putptr(source.data(), 0x28u, item.data());
 
     for (int i = 0; i < 1400; ++i)
         game_ui_pause_parse_array(nullptr, source.data(), nullptr);
@@ -4135,6 +4142,76 @@ bool test_pause_parser_detour()
     }
 #endif
     set_fake_pause_trampolines(false);
+    return true;
+}
+
+// A screen the title loads at boot has a rage__fwuiGrid whose Children array also has
+// seven children ending in a stack panel. It is not the pause list: a row copied into it
+// doubled the phone home's app-name pill. Only a stack panel item's list gets rows.
+bool test_pause_parser_grid_look_alike()
+{
+    reset_fake();
+    g_archives = {};
+    GameUiRuntime runtime{};
+    configure_runtime(runtime, nullptr);
+    runtime.log = &capture_log;
+    runtime.pause_symbols_ok = true;
+    runtime.pause_ready = true;
+    game_ui_set_override_ready(runtime, false);
+    const auto* api = make_game_ui_api(runtime);
+    uint32_t id = 0u;
+    CHECK(api->pause_row_add(api->ctx, "LARP", &id) == VISE_OK);
+    set_fake_pause_trampolines(true);
+    const auto putptr = [](void* base, std::size_t offset, void* v) {
+        std::memcpy(static_cast<uint8_t*>(base) + offset, &v, sizeof(v));
+    };
+
+    // Two lists of the pause list's shape: seven children with three leaves each, the
+    // seventh a stack panel (the fake calls every element one but the grid).
+    struct List {
+        alignas(8) std::array<uint8_t, 0x68> source{};
+        std::array<std::array<uint8_t, 0x68>, 7> children{};
+        std::array<std::array<std::array<uint8_t, 0x40>, 3>, 7> leaves{};
+    };
+    std::array<List, 2> lists{};
+    for (auto& list : lists) {
+        for (std::size_t i = 0; i < list.children.size(); ++i) {
+            if (i + 1u < list.children.size())
+                putptr(list.children[i].data(), 0x30u, list.children[i + 1u].data());
+            putptr(list.children[i].data(), 0x48u, list.leaves[i][0].data());
+            for (std::size_t j = 0; j + 1u < list.leaves[i].size(); ++j)
+                putptr(list.leaves[i][j].data(), 0x30u, list.leaves[i][j + 1u].data());
+        }
+        putptr(list.source.data(), 0x48u, list.children[0].data());
+    }
+
+    // The first is the Children array of a grid item, the second of no item at all.
+    alignas(8) std::array<uint8_t, 0x68> grid{};
+    g_ps.grid_element = grid.data();
+    putptr(lists[0].source.data(), 0x28u, grid.data());
+    game_ui_pause_parse_array(nullptr, lists[0].source.data(), nullptr);
+    game_ui_pause_parse_array(nullptr, lists[1].source.data(), nullptr);
+
+    // Both were read by the title as they are: nothing copied, nothing inserted.
+    CHECK(g_ps.pause_parse_calls == 2);
+    CHECK(g_ps.pause_copies == 0 && g_ps.pause_inserts == 0);
+    CHECK(runtime.pause_source_next.load() == 0u);
+    CHECK(runtime.pause_ready.load());
+    bool reported = false;
+    for (const auto& line : g_archives.logs)
+        reported = reported || line.find("left alone") != std::string::npos;
+    CHECK(reported);
+
+    // The same list in a stack panel item is the pause list.
+    alignas(8) std::array<uint8_t, 0x68> stack{};
+    putptr(lists[1].source.data(), 0x28u, stack.data());
+    game_ui_pause_parse_array(nullptr, lists[1].source.data(), nullptr);
+    CHECK(g_ps.pause_parse_calls == 3);
+    CHECK(g_ps.pause_copies == 1 && g_ps.pause_inserts == 1);
+    CHECK(runtime.pause_source_next.load() == 1u);
+    CHECK(api->pause_row_remove(api->ctx, id) == VISE_OK);
+    set_fake_pause_trampolines(false);
+    g_ps.grid_element = nullptr;
     return true;
 }
 
@@ -4526,6 +4603,8 @@ bool test_pause_stock_icons()
                 putptr(elements[i].data(), 0x30u, elements[i + 1u].data());
         }
         putptr(source.data(), 0x48u, elements[0].data());
+        alignas(8) std::array<uint8_t, 0x68> item{};
+        putptr(source.data(), 0x28u, item.data());
         game_ui_pause_parse_array(nullptr, source.data(), nullptr);
         game_ui_pause_parse_array(nullptr, source.data(), nullptr);
         CHECK(g_ps.pause_copies == 1 && g_ps.pause_inserts == 1);
@@ -9808,6 +9887,7 @@ int main()
         !test_prompt_action_and_picture_source() || !test_prompt_without_natives() || !test_notice_refusal_frees() ||
         !test_pause_settings_validation() || !test_settings_value_change_and_section_count() ||
         !test_pause_parser_detour() || !test_pause_parser_other_arrays() ||
+        !test_pause_parser_grid_look_alike() ||
         !test_pause_visibility_predicate() || !test_pause_accept_with_screen_table() ||
         !test_pause_luau_router_gate() ||
         !test_pause_stock_icons() ||

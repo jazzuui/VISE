@@ -375,6 +375,8 @@ struct GameUiRuntime {
     std::atomic<uint32_t> pause_active_rows{0u};
     std::array<void*, 8> pause_sources{};
     std::atomic<std::size_t> pause_source_next{0u};
+    // Lists shaped like the pause list but not in a stack panel item, logged up to four.
+    std::atomic<uint32_t> pause_look_alike_reports{0u};
     int32_t pause_focused = -1;
     bool pause_open = false;
     bool pause_focus_live = false;
