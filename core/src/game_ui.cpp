@@ -18257,11 +18257,13 @@ extern "C" int VISE_CALL game_ui_pause_route(void* router, void* event) noexcept
         std::lock_guard<std::mutex> guard(runtime->pause_mutex);
         if (!still_open) {
             pause_clear_focus(*runtime, true);
-        } else if (runtime->pause_router_stamp_pending && runtime->pause_router == router) {
+        } else if (runtime->pause_router_stamp_pending && runtime->pause_router == router &&
+                   PauseRouteScope::current != router) {
             // The router rebinds the focused row's commands while it moves
             // focus: in game its second binding list reads 0 at FocusGained and
             // its settled count once this dispatch returns, which is what a
-            // later Accept through it reads. Stamp the settled counts.
+            // later Accept through it reads. Stamp the settled counts. A call
+            // nested in a dispatch of the same router leaves it to that one.
             runtime->pause_router_stamp_pending = false;
             std::array<uint32_t, 3> counts{};
             if (runtime->pause_focus_live && pause_router_counts(router, counts))

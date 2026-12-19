@@ -385,6 +385,7 @@ struct PauseSettingsFake {
     bool pause_visible = true;
     bool close_on_route = false;
     bool rebind_on_focus = false; // empty the router's +0x1C list while focus moves, as in game
+    void* reenter_route_event = nullptr; // routed again through the same router while focus moves
     void* focus_widget = nullptr;
     void* focus_message = nullptr;
     void* nested_focus_widget = nullptr;
@@ -455,6 +456,8 @@ int fake_pause_route(void* router, void*)
             std::memcpy(bindings, &empty, sizeof(empty));
         }
         game_ui_pause_send(widget, g_ps.focus_message);
+        if (g_ps.reenter_route_event)
+            (void)game_ui_pause_route(router, g_ps.reenter_route_event);
         if (bindings)
             std::memcpy(bindings, &bound, sizeof(bound));
     }
@@ -4514,6 +4517,16 @@ bool test_pause_accept_with_screen_table()
     focus_row(plugin_widget.data());
     CHECK(game_ui_pause_route(router.data(), &accept) == 1);
     CHECK(harness.selects == 2);
+
+    // A route call nested in the router's own dispatch, made while the list is
+    // still empty, leaves the stamp to that dispatch: (2,2,1) once it returns.
+    g_ps.reenter_route_event = &navigate;
+    focus_row(plugin_widget.data());
+    g_ps.reenter_route_event = nullptr;
+    CHECK((runtime.pause_router_counts == std::array<uint32_t, 3>{2u, 2u, 1u}));
+    CHECK(runtime.pause_router == router.data() && !runtime.pause_router_stamp_pending);
+    CHECK(game_ui_pause_route(router.data(), &accept) == 1);
+    CHECK(harness.selects == 3);
 
     game_ui_set_pause_callbacks(runtime, nullptr, nullptr, nullptr, nullptr);
     set_fake_pause_trampolines(false);

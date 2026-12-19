@@ -65,6 +65,8 @@ Custom-page commands require the same router. The router's three binding-list
 counts must also match its stamp, taken when the router's dispatch that
 delivered the focus returns: while it moves focus the router's second binding
 list is empty (`(2,0,1)` at FocusGained in game, `(2,2,1)` before and after).
+A route call nested in a dispatch of the same router leaves the stamp to the
+outer dispatch.
 Returning from a custom page restores the index but requires fresh focus to arm Accept.
 Closing Pause clears focus, router ownership, and cached widget pointers,
 including on the game-thread tick.
