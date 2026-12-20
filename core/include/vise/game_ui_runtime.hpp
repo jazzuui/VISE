@@ -464,11 +464,13 @@ struct GameUiRuntime {
         };
         // Indexed by the stock tile's slot in the fill's order.
         std::array<SavedTile, VISE_GAMEUI_PHONE_HOME_MAX> stock_saved{};
-        // The storage's wrappers in the order the fill left them, kept while
-        // a later page is up: an unavailable stock app's faded look stays
-        // with its wrapper, so a later page shows a parked unfaded wrapper in
-        // its place, and the first page puts this order back.
-        std::array<uint64_t, VISE_GAMEUI_PHONE_HOME_MAX> fill_order{};
+        // While a later page is up, the slot in the fill's order of the
+        // wrapper each storage slot holds: an unavailable stock app's faded
+        // look stays with its wrapper, so a later page shows a parked unfaded
+        // wrapper in its place, and the first page puts the fill's order back.
+        // Slots, not addresses: the game's collector moves objects and
+        // updates the storage's references to them, not copies kept here.
+        std::array<uint32_t, VISE_GAMEUI_PHONE_HOME_MAX> fill_slot_at{};
         bool order_saved = false;
     };
     struct PhoneFocus {

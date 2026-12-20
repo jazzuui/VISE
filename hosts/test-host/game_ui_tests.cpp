@@ -5943,6 +5943,19 @@ bool test_phone_app_multipage()
     CHECK(api->phone_app_poll(api->ctx, ids[5], &opened) == VISE_OK && opened == ids[5]);
     // The script sets stock app 0's dot meanwhile (its item shows app_4 now).
     items[0][0x18u] = 1u;
+    // The collector moves two wrappers meanwhile and updates the storage's
+    // references to them: stock app 0's, in its own slot, and stock app 2's
+    // faded one, parked in slot 12. Page 1 takes them from the storage, not
+    // from addresses kept since the last turn.
+    alignas(8) uint8_t moved[2][0x20]{};
+    CHECK(*reinterpret_cast<void**>(array + 0x28u) == wrappers[0] &&
+          *reinterpret_cast<void**>(array + 0x28u + 12u * 8u) == wrappers[2]);
+    std::memcpy(moved[0], wrappers[0], sizeof(moved[0]));
+    std::memcpy(moved[1], wrappers[2], sizeof(moved[1]));
+    *reinterpret_cast<void**>(array + 0x28u) = moved[0];
+    *reinterpret_cast<void**>(array + 0x28u + 12u * 8u) = moved[1];
+    std::memset(wrappers[0], 0, sizeof(wrappers[0]));
+    std::memset(wrappers[2], 0, sizeof(wrappers[2]));
     // Up on the top row: page 1, the stock tiles back, the focus on the bottom row.
     // A refused launch through the API starts no hold.
     CHECK(focus_tile(1u, ids[5]));
@@ -5956,6 +5969,8 @@ bool test_phone_app_multipage()
     CHECK(view_reset(16u).widget == view_tiles[0]);
     CHECK(g_fake.phone_pool_used == pool_after_fill);
     CHECK(grid_count() == 16u);
+    CHECK(*reinterpret_cast<void**>(array + 0x28u) == moved[0] &&
+          *reinterpret_cast<void**>(array + 0x28u + 2u * 8u) == moved[1]);
     for (uint32_t i = 0u; i < 12u; ++i)
         CHECK(tile_item(i) == items[i] && tile_id(i) == 0x1000u + i &&
               tile_label(i) == 0x2000u + i && tile_icon(i) == 0x3000ull + i &&

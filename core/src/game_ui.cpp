@@ -7834,7 +7834,7 @@ bool phone_turn_page(
         return false;
 
     auto saved = pages.stock_saved;
-    auto order = pages.fill_order;
+    auto at = pages.fill_slot_at;
     bool order_saved = pages.order_saved;
     const uint32_t target_count = plan.first_slot + plan.visible_slots;
     std::array<uint64_t, VISE_GAMEUI_PHONE_HOME_MAX> current{};
@@ -7845,8 +7845,8 @@ bool phone_turn_page(
             return false;
     }
 
-    // Leaving the first page: keep the stock tiles and the fill's order for
-    // the way back.
+    // Leaving the first page: keep the stock tiles for the way back. The
+    // storage is in the fill's order.
     if (plan.page_index > 0u && !order_saved) {
         for (uint32_t i = 0u; i < stock; ++i) {
             if (!phone_read_tile_fields(grid, i, saved[i]))
@@ -7854,8 +7854,22 @@ bool phone_turn_page(
             saved[i].written_dot = saved[i].dot;
             saved[i].written = false;
         }
-        order = current;
+        for (uint32_t i = 0u; i < wrappers; ++i)
+            at[i] = i;
         order_saved = true;
+    }
+
+    // The storage slot each wrapper is in now, by its slot in the fill's
+    // order. Its address is read there, in this turn: the collector may have
+    // moved it since the last one.
+    std::array<uint32_t, VISE_GAMEUI_PHONE_HOME_MAX> pos{};
+    if (order_saved) {
+        pos.fill(wrappers);
+        for (uint32_t i = 0u; i < wrappers; ++i) {
+            if (at[i] >= wrappers || pos[at[i]] != wrappers)
+                return false; // not each wrapper once
+            pos[at[i]] = i;
+        }
     }
 
     // The wrapper each slot shows, by its slot in the fill's order.
@@ -7886,14 +7900,16 @@ bool phone_turn_page(
 
     // The storage in that order, through the game's array store (a VM
     // reference store with its card mark). Nothing here allocates, so no
-    // collection runs while a wrapper is briefly in two slots or in none.
+    // collection runs while a wrapper is briefly in two slots or in none, and
+    // the addresses read above hold.
     if (order_saved) {
         for (uint32_t i = 0u; i < wrappers; ++i) {
-            const uint64_t want = order[from[i]];
+            const uint64_t want = current[pos[from[i]]];
             if (current[i] != want &&
                 !phone_store_item(runtime, grid.storage, i,
                                   reinterpret_cast<void*>(static_cast<uintptr_t>(want))))
                 return false;
+            at[i] = from[i];
         }
     }
 
@@ -7955,7 +7971,7 @@ bool phone_turn_page(
         std::lock_guard<std::mutex> guard(runtime.phone_mutex);
         runtime.phone_pages.stock_saved = saved;
         runtime.phone_pages.stock_overwritten = covered;
-        runtime.phone_pages.fill_order = order;
+        runtime.phone_pages.fill_slot_at = at;
         runtime.phone_pages.order_saved = order_saved;
     }
 
