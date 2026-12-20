@@ -121,7 +121,10 @@ struct Fake {
     int phone_removed_calls = 0;
     int phone_cleared_calls = 0;
     uint32_t phone_removed_index = 0u;
-    std::array<uint8_t, 64u * 0x40u> phone_pool{};
+    // Fake game objects, each with its class pointer at +0. Words keep the pool
+    // 8-aligned, whatever the fields above it add up to (alignas on a member
+    // makes MSVC warn C4324).
+    std::array<uint64_t, 64u * 0x40u / 8u> phone_pool{};
     uint32_t phone_pool_used = 0u;
     uint8_t* phone_bound_object = nullptr;
     uint8_t* phone_grown_array = nullptr;
@@ -602,7 +605,8 @@ void fake_phone_new(void** out, void* klass)
             *out = nullptr;
         return;
     }
-    uint8_t* const slot = g_fake.phone_pool.data() + g_fake.phone_pool_used * 0x40u;
+    uint8_t* const slot =
+        reinterpret_cast<uint8_t*>(g_fake.phone_pool.data()) + g_fake.phone_pool_used * 0x40u;
     ++g_fake.phone_pool_used;
     std::memset(slot, 0, 0x40u);
     *reinterpret_cast<void**>(slot) = klass;
