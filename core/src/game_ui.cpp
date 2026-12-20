@@ -7154,12 +7154,25 @@ struct PhonePagePlan {
 };
 
 
+// The dot each tile of ours in sight shows goes to its app's entry, so a dot
+// put on the tile stays with the app across turns. A stock wrapper a later
+// page borrows is left out: the game still knows its item as the stock app's,
+// so a dot that changes there is the stock app's (phone_turn_page keeps it for
+// page 1), not the tile's of ours.
 void phone_snapshot_live_dots(
-    GameUiRuntime& runtime, const PhoneGrid& grid, uint32_t stock_count) noexcept
+    GameUiRuntime& runtime,
+    const PhoneGrid& grid,
+    const GameUiRuntime::PhonePagination& pages) noexcept
 {
-    if (grid.count <= stock_count)
+    const uint32_t first = pages.page_index > 0u ? 0u : pages.stock_count;
+    if (grid.count <= first)
         return;
-    for (uint32_t index = stock_count; index < grid.count; ++index) {
+    for (uint32_t index = first; index < grid.count; ++index) {
+        if (pages.order_saved && index < pages.fill_slot_at.size()) {
+            const uint32_t k = pages.fill_slot_at[index];
+            if (k < pages.stock_count && pages.stock_saved[k].written)
+                continue;
+        }
         uint64_t wrapper = 0u;
         uint64_t item = 0u;
         uint64_t wrapper_class = 0u;
@@ -7810,7 +7823,7 @@ bool phone_turn_page(
         grid.count > wrappers)
         return false;
 
-    phone_snapshot_live_dots(runtime, grid, pages.page_index > 0u ? 0u : stock);
+    phone_snapshot_live_dots(runtime, grid, pages);
 
     PhonePagePlan plan{};
     phone_build_page_plan(runtime, grid, stock, grid.room, requested_page, pages.pager_icon_key,
@@ -7874,6 +7887,23 @@ bool phone_turn_page(
             if (at[i] >= wrappers || pos[at[i]] != wrappers)
                 return false; // not each wrapper once
             pos[at[i]] = i;
+        }
+    }
+
+    // A stock wrapper that shows a tile of ours is still the stock app's item
+    // to the game, and no API gives an app of ours a dot: a dot that changed
+    // there since VISE wrote it is the stock app's newer value. It is kept
+    // before this turn writes anything, so a turn to another later page
+    // doesn't lose it, and page 1 writes it back.
+    if (order_saved) {
+        for (uint32_t i = 0u; i < wrappers; ++i) {
+            const uint32_t k = at[i];
+            GameUiRuntime::PhonePagination::SavedTile now{};
+            if (k < stock && saved[k].written && phone_read_tile_fields(grid, i, now) &&
+                now.dot != saved[k].written_dot) {
+                saved[k].dot = now.dot;
+                saved[k].written_dot = now.dot;
+            }
         }
     }
 
@@ -7964,16 +7994,13 @@ bool phone_turn_page(
         }
     }
 
-    // Back on the first page: the stock tiles ours covered. A dot the script
-    // changed meanwhile is the script's newer value.
+    // Back on the first page: the stock tiles ours covered, each with the dot
+    // kept above.
     if (plan.page_index == 0u && order_saved) {
         for (uint32_t k = 0u; k < stock; ++k) {
             if (!saved[k].written)
                 continue;
-            auto tile = saved[k];
-            GameUiRuntime::PhonePagination::SavedTile now{};
-            if (phone_read_tile_fields(grid, k, now) && now.dot != tile.written_dot)
-                tile.dot = now.dot;
+            const auto tile = saved[k];
             if (!phone_write_tile_fields(runtime, grid, k, tile.id, tile.label, tile.icon,
                                          tile.dot, tile.enabled, tile.pulse, true))
                 return false;

@@ -6257,6 +6257,28 @@ bool test_phone_app_multipage()
     CHECK(shows_page(20u, 12u));
     game_ui_set_phone_pad_source(nullptr);
 
+    // A dot the script puts on a stock app's item while a later page borrows
+    // it stays the stock app's through a turn to another later page and back:
+    // the tile of ours shown on it doesn't take it, and page 1 shows it.
+    CHECK(focus_tile(0u, all_ids[20]));
+    press(key_up);
+    CHECK(shows_page(4u, 16u));
+    CHECK(tile_item(0u) == items[0] && items[0][0x18u] == 0u);
+    items[0][0x18u] = 1u; // the script: stock app 0's dot (its item shows all_ids[4] now)
+    CHECK(focus_tile(12u, all_ids[16]));
+    press(key_down);
+    CHECK(shows_page(20u, 12u));
+    CHECK(tile_item(0u) == items[0] && items[0][0x18u] == 0u); // all_ids[20]'s own dot
+    CHECK(focus_tile(0u, all_ids[20]));
+    press(key_up);
+    CHECK(shows_page(4u, 16u));
+    CHECK(tile_item(0u) == items[0] && items[0][0x18u] == 0u); // all_ids[4] didn't take it
+    CHECK(focus_tile(0u, all_ids[4]));
+    press(key_up);
+    CHECK(grid_count() == 16u && tile_id(0u) == 0x1000u && tile_id(12u) == all_ids[0]);
+    CHECK(items[0][0x18u] == 1u); // stock app 0 has its new dot
+    CHECK(items[1][0x18u] == 0u);
+
     // Late game with unavailable apps: 14 stock tiles in room 16, stock apps
     // 4 and 12 faded. Their wrappers keep that look, so a later page holds 14
     // apps and parks both out of sight: 32 apps make pages of 2, 14, 14 and 2.
@@ -6350,6 +6372,11 @@ bool test_phone_app_multipage()
     press(key_down);
     CHECK(shows_late_page(16u, 14u));
     CHECK(view_reset(14u).widget == view_tiles[1]);
+    // The script sets stock app 5's dot while its item shows all_ids[21] on
+    // page 3, and clears it while the last page parks that item: page 1 shows
+    // the stock app without it, and all_ids[21] takes neither.
+    CHECK(tile_item(5u) == items[5] && tile_id(5u) == all_ids[21] && items[5][0x18u] == 0u);
+    items[5][0x18u] = 1u;
     CHECK(focus_tile(13u, all_ids[29]));
     press(key_down);
     CHECK(shows_late_page(30u, 2u));
@@ -6360,12 +6387,14 @@ bool test_phone_app_multipage()
     press(key_down);
     CHECK(shows_late_page(30u, 2u));
     CHECK(g_fake.phone_pool_used == pool_late);
+    items[5][0x18u] = 0u; // the script clears it, the item parked
     // Up from each top row back to page 1: its stock tiles and their faded
     // wrappers are back in place.
     CHECK(focus_tile(0u, all_ids[30]));
     press(key_up);
     CHECK(shows_late_page(16u, 14u));
     CHECK(view_reset(14u).widget == view_tiles[12]);
+    CHECK(tile_item(5u) == items[5] && tile_id(5u) == all_ids[21] && items[5][0x18u] == 0u);
     CHECK(focus_tile(0u, all_ids[16]));
     press(key_up);
     CHECK(shows_late_page(2u, 14u));
@@ -6377,6 +6406,7 @@ bool test_phone_app_multipage()
           items[4][0x19u] == 0u && items[12][0x19u] == 0u && tile_id(14u) == all_ids[0] &&
           tile_id(15u) == all_ids[1]);
     CHECK(g_fake.phone_pool_used == pool_late);
+    CHECK(tile_item(5u) == items[5] && tile_id(5u) == 0x1005u && items[5][0x18u] == 0u);
     CHECK(fields[0x98u] == 0u);
     fields[0x98u] = 1u;
 

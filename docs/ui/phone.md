@@ -214,7 +214,9 @@ the phone's own fill window**.
   page shows up to `room` (16) apps of ours from slot 0, less one for each stock app the game shows
   faded (unavailable; 14 with two of them), written over the stock tiles while it is up:
   only the six fields VISE writes (id, label, icon, dot, enabled, pulse). The stock fields are kept
-  and written back on page 1, with a dot the script changed meanwhile.
+  and written back on page 1, with a dot the script changed meanwhile, on any later page: a dot
+  that changes on a stock app's item while it shows a tile of ours is the stock app's, and that
+  tile doesn't take it.
 - **Turning a page.** Down while the focus is on the grid's bottom row shows the next page, and Up on
   its top row the one before (Down from a tile with nothing below it, above a short last row, moves
   the focus to the page's last tile: the view does that itself). The keys are the arrow keys
