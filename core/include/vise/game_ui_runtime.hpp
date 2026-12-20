@@ -577,8 +577,9 @@ struct GameUiRuntime {
     PhonePagination phone_pages{};
     PhoneFocus phone_focus{};
     // Page turns from the keyboard or a controller: Down on the grid's bottom
-    // row, Up on its top row. Game thread only, except nav_paused (set by the event hook
-    // when an app is launched, cleared by the next focus).
+    // row, Up on its top row. Game thread only, except the phone_nav_paused* hold below
+    // (set by a launch, from a tile or open_app; cleared by the next focus, a release,
+    // or the tick that meets another home).
     struct PhoneNav {
         int32_t last_slot = -1;
         bool down_held = false;
@@ -594,6 +595,9 @@ struct GameUiRuntime {
     };
     PhoneNav phone_nav{};
     std::atomic<bool> phone_nav_paused{false};
+    // The home a launch made that hold on. The tick that meets a new home ends only
+    // a hold made on another home: a script can open an app before that tick.
+    std::atomic<uint64_t> phone_nav_paused_home{0u};
     // A key turn keeps the column through the view's focus reset after the
     // refill (the focus pick detour, on a UI thread). phone_column_turn: the
     // slot the turn came from (bits 0-7), Down (bit 8), the new page's tile

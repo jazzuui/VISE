@@ -6749,6 +6749,14 @@ void phone_queue_launch(GameUiRuntime::PhoneApp& app) noexcept
         ++app.pending_launches;
 }
 
+// A launch holds the page turns until the next focus, a release
+// (api_phone_overlay_set) or the tick that meets another home (phone_nav_tick).
+void phone_nav_hold(GameUiRuntime& runtime, uint64_t home) noexcept
+{
+    runtime.phone_nav_paused_home.store(home, std::memory_order_release);
+    runtime.phone_nav_paused.store(true, std::memory_order_release);
+}
+
 void phone_event_checked(void* user)
 {
     const auto& call = *static_cast<PhoneEventCall*>(user);
@@ -6794,7 +6802,7 @@ void phone_event_checked(void* user)
     }
 
     if (type == phone_event_select && parameter == phone_event_launch) {
-        runtime.phone_nav_paused.store(true, std::memory_order_release);
+        phone_nav_hold(runtime, home);
         uint32_t next_page = 0u;
         bool advance_page = false;
         {
@@ -8204,7 +8212,10 @@ void phone_nav_tick(GameUiRuntime& runtime) noexcept
         nav.focus_wait = 0u;
         nav.column_target = -1;
         runtime.phone_column_turn.store(0u, std::memory_order_release);
-        runtime.phone_nav_paused.store(false, std::memory_order_release);
+        // A hold left from another home goes. One a launch made on this home stays:
+        // a script can open an app before this first tick meets the home.
+        if (runtime.phone_nav_paused_home.load(std::memory_order_acquire) != home)
+            runtime.phone_nav_paused.store(false, std::memory_order_release);
         return;
     }
     const bool blocked = home == 0u || overlay ||
@@ -10306,7 +10317,7 @@ vise_status_t VISE_CALL api_phone_open_app(void* ctx, uint32_t id, const char* n
         phone_queue_launch(app);
         // The app is open, as after a launch from its tile: the pages hold
         // until the next focus or the app's overlay release.
-        runtime.phone_nav_paused.store(true, std::memory_order_release);
+        phone_nav_hold(runtime, runtime.phone_home.load(std::memory_order_acquire));
         return VISE_OK;
     }
     // A stock launch depends on the script's focused controller.

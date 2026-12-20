@@ -5821,10 +5821,16 @@ bool test_phone_app_multipage()
             tick();
     };
     auto shown_label = [&]() { return lookup_text(*reinterpret_cast<uint32_t*>(fields + 0x44u)); };
+    // A script can open an app before the first tick meets a new home: that
+    // launch holds the pages past that tick too, until the next focus.
+    CHECK(api->phone_open_app(api->ctx, ids[0], nullptr) == VISE_OK);
+    CHECK(api->phone_app_poll(api->ctx, ids[0], &opened) == VISE_OK && opened == ids[0]);
     tick(); // the first tick only meets the home
+    CHECK(runtime.phone_nav_paused.load());
 
     // Down off a row above the bottom one turns nothing.
     CHECK(focus_stock(9u, 0x1009u));
+    CHECK(!runtime.phone_nav_paused.load());
     press(key_down);
     CHECK(grid_count() == 16u && tile_id(0u) == 0x1000u);
     // Nor does the press that moves the focus onto the bottom row.
@@ -6372,6 +6378,20 @@ bool test_phone_app_multipage()
     CHECK(api->phone_app_remove(api->ctx, clone_five) == VISE_OK);
     for (const uint32_t id : more)
         CHECK(api->phone_app_remove(api->ctx, id) == VISE_OK);
+    // A hold a launch left on a home that closed goes with it: the tick that
+    // meets the next home (here none) ends it.
+    uint32_t held = 0u;
+    CHECK(api->phone_app_add(api->ctx, "app_held", "Held", 0xC0DEull, &held) == VISE_OK);
+    CHECK(api->phone_open_app(api->ctx, held, nullptr) == VISE_OK);
+    CHECK(api->phone_app_poll(api->ctx, held, &opened) == VISE_OK && opened == held);
+    CHECK(runtime.phone_nav_paused.load());
+    {
+        uint64_t close_args[1] = {reinterpret_cast<uint64_t>(home)};
+        void* close_cell[1] = {close_args};
+        game_ui_phone_unregister_object(close_cell, nullptr);
+    }
+    tick();
+    CHECK(!runtime.phone_nav_paused.load());
     game_ui_set_phone_key_source(nullptr);
 
     game_ui_phone_event_original().store(nullptr);
