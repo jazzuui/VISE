@@ -6752,9 +6752,11 @@ void phone_queue_launch(GameUiRuntime::PhoneApp& app) noexcept
 // A launch holds the page turns until the next focus, a release
 // (api_phone_overlay_set) or the tick that meets another home (phone_nav_tick).
 // app_id is the app the launch opened: its own release ends the hold even with
-// nothing claimed.
+// nothing claimed. Set under phone_nav_hold_mutex, which a check of whose hold it
+// is keeps until its clear is done.
 void phone_nav_hold(GameUiRuntime& runtime, uint64_t home, uint32_t app_id) noexcept
 {
+    std::lock_guard<std::mutex> guard(runtime.phone_nav_hold_mutex);
     runtime.phone_nav_paused_app.store(app_id, std::memory_order_release);
     runtime.phone_nav_paused_home.store(home, std::memory_order_release);
     runtime.phone_nav_paused.store(true, std::memory_order_release);
@@ -8217,8 +8219,11 @@ void phone_nav_tick(GameUiRuntime& runtime) noexcept
         runtime.phone_column_turn.store(0u, std::memory_order_release);
         // A hold left from another home goes. One a launch made on this home stays:
         // a script can open an app before this first tick meets the home.
-        if (runtime.phone_nav_paused_home.load(std::memory_order_acquire) != home)
-            runtime.phone_nav_paused.store(false, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> hold(runtime.phone_nav_hold_mutex);
+            if (runtime.phone_nav_paused_home.load(std::memory_order_acquire) != home)
+                runtime.phone_nav_paused.store(false, std::memory_order_release);
+        }
         return;
     }
     const bool blocked = home == 0u || overlay ||
@@ -10793,15 +10798,20 @@ vise_status_t VISE_CALL api_phone_overlay_set(
         return VISE_OK;
     }
 
-    std::lock_guard<std::mutex> guard(runtime->phone_lifecycle_mutex);
+    std::unique_lock<std::mutex> guard(runtime->phone_lifecycle_mutex);
     auto& lc = runtime->phone_lifecycle;
     if (!lc.overlay_active) {
+        guard.unlock();
         // Nothing is claimed. An app that showed no screen of its own says it is
         // done with a release under its own id, and the page turns its launch held
         // (phone_nav_tick) go on at once. Another token's release leaves the hold.
-        if (token != 0u &&
-            token == runtime->phone_nav_paused_app.load(std::memory_order_acquire))
-            runtime->phone_nav_paused.store(false, std::memory_order_release);
+        // This can be the UI thread: the check and the clear are one step under
+        // phone_nav_hold_mutex, so a launch the script makes meanwhile keeps its hold.
+        if (token != 0u) {
+            std::lock_guard<std::mutex> hold(runtime->phone_nav_hold_mutex);
+            if (token == runtime->phone_nav_paused_app.load(std::memory_order_acquire))
+                runtime->phone_nav_paused.store(false, std::memory_order_release);
+        }
         return VISE_OK;
     }
     if (token != 0u && lc.overlay_token != token)

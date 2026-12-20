@@ -594,6 +594,13 @@ struct GameUiRuntime {
         int32_t column_target = -1;  // the slot that turn aims at, while it waits
     };
     PhoneNav phone_nav{};
+    // Held to set the hold below, and from a check of whose hold it is to the
+    // clear that follows (an app's own release, the tick that meets a new home),
+    // so a release on the UI thread cannot clear a hold that a launch on the
+    // script thread made after the check. A plain clear and a read need no lock.
+    // Innermost: it may be taken under phone_mutex, never under
+    // phone_lifecycle_mutex (a leaf), and nothing is taken under it.
+    std::mutex phone_nav_hold_mutex;
     std::atomic<bool> phone_nav_paused{false};
     // The home a launch made that hold on. The tick that meets a new home ends only
     // a hold made on another home: a script can open an app before that tick.
