@@ -799,7 +799,10 @@ typedef struct vise_gameui_api_v1 {
      * chars). Claiming while the phone home is closed returns
      * VISE_ERR_UNAVAILABLE. Releasing with a non-zero token that does not match
      * the active overlay returns VISE_ERR_NOT_FOUND; token 0 releases any active
-     * overlay, and releasing while already idle returns VISE_OK. Active overlay
+     * overlay, and releasing while already idle returns VISE_OK; after a launch,
+     * such a release under the id of the app that launch opened lets the home's
+     * pages turn again (an app that shows no screen of its own says it is done
+     * this way). Active overlay
      * state is automatically cleared (and home_change_generation incremented) on
      * phone unregister/close, new home registration, home-grid clear/fill, and
      * core restart. */

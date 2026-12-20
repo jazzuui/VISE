@@ -598,6 +598,10 @@ struct GameUiRuntime {
     // The home a launch made that hold on. The tick that meets a new home ends only
     // a hold made on another home: a script can open an app before that tick.
     std::atomic<uint64_t> phone_nav_paused_home{0u};
+    // The app that launch opened. A release under its id ends the hold even with
+    // nothing claimed (an app that shows no screen of its own); a release under
+    // another token, with nothing claimed, leaves it.
+    std::atomic<uint32_t> phone_nav_paused_app{0u};
     // A key turn keeps the column through the view's focus reset after the
     // refill (the focus pick detour, on a UI thread). phone_column_turn: the
     // slot the turn came from (bits 0-7), Down (bit 8), the new page's tile

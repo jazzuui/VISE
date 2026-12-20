@@ -5923,6 +5923,24 @@ bool test_phone_app_multipage()
     CHECK(api->phone_app_poll(api->ctx, ids[5], &opened) == VISE_OK && opened == ids[5]);
     press(key_up);
     CHECK(grid_count() == 6u);
+    // An app that shows nothing over the home says it is done with a release
+    // under its own id, nothing claimed (on a page with a single tile the focus
+    // could not move to end the hold); another app's release leaves the hold.
+    CHECK(api->phone_overlay_set(api->ctx, ids[6], 0, nullptr) == VISE_OK);
+    CHECK(runtime.phone_nav_paused.load());
+    CHECK(api->phone_overlay_set(api->ctx, ids[5], 0, nullptr) == VISE_OK);
+    CHECK(!runtime.phone_nav_paused.load());
+    // A launch from the tile holds for the app on it the same way.
+    CHECK(focus_tile(2u, ids[6]));
+    CHECK(launch_focused());
+    CHECK(api->phone_app_poll(api->ctx, ids[6], &opened) == VISE_OK && opened == ids[6]);
+    CHECK(api->phone_overlay_set(api->ctx, ids[5], 0, nullptr) == VISE_OK);
+    CHECK(runtime.phone_nav_paused.load());
+    CHECK(api->phone_overlay_set(api->ctx, ids[6], 0, nullptr) == VISE_OK);
+    CHECK(!runtime.phone_nav_paused.load());
+    // Held again for what follows, where the next focus ends the hold.
+    CHECK(api->phone_open_app(api->ctx, ids[5], nullptr) == VISE_OK);
+    CHECK(api->phone_app_poll(api->ctx, ids[5], &opened) == VISE_OK && opened == ids[5]);
     // The script sets stock app 0's dot meanwhile (its item shows app_4 now).
     items[0][0x18u] = 1u;
     // Up on the top row: page 1, the stock tiles back, the focus on the bottom row.

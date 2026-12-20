@@ -6751,8 +6751,11 @@ void phone_queue_launch(GameUiRuntime::PhoneApp& app) noexcept
 
 // A launch holds the page turns until the next focus, a release
 // (api_phone_overlay_set) or the tick that meets another home (phone_nav_tick).
-void phone_nav_hold(GameUiRuntime& runtime, uint64_t home) noexcept
+// app_id is the app the launch opened: its own release ends the hold even with
+// nothing claimed.
+void phone_nav_hold(GameUiRuntime& runtime, uint64_t home, uint32_t app_id) noexcept
 {
+    runtime.phone_nav_paused_app.store(app_id, std::memory_order_release);
     runtime.phone_nav_paused_home.store(home, std::memory_order_release);
     runtime.phone_nav_paused.store(true, std::memory_order_release);
 }
@@ -6802,11 +6805,11 @@ void phone_event_checked(void* user)
     }
 
     if (type == phone_event_select && parameter == phone_event_launch) {
-        phone_nav_hold(runtime, home);
         uint32_t next_page = 0u;
         bool advance_page = false;
         {
             std::lock_guard<std::mutex> guard(runtime.phone_mutex);
+            phone_nav_hold(runtime, home, runtime.phone_focus.id);
             const bool repeat = runtime.phone_accept.record == call.event &&
                                 runtime.phone_accept.app_id == runtime.phone_focus.id;
             if (runtime.phone_focus.id == phone_pager_app_id && runtime.phone_pages.paged &&
@@ -10316,8 +10319,8 @@ vise_status_t VISE_CALL api_phone_open_app(void* ctx, uint32_t id, const char* n
             return VISE_ERR_UNAVAILABLE;
         phone_queue_launch(app);
         // The app is open, as after a launch from its tile: the pages hold
-        // until the next focus or the app's overlay release.
-        phone_nav_hold(runtime, runtime.phone_home.load(std::memory_order_acquire));
+        // until the next focus or the app's release.
+        phone_nav_hold(runtime, runtime.phone_home.load(std::memory_order_acquire), app.id);
         return VISE_OK;
     }
     // A stock launch depends on the script's focused controller.
@@ -10792,8 +10795,15 @@ vise_status_t VISE_CALL api_phone_overlay_set(
 
     std::lock_guard<std::mutex> guard(runtime->phone_lifecycle_mutex);
     auto& lc = runtime->phone_lifecycle;
-    if (!lc.overlay_active)
+    if (!lc.overlay_active) {
+        // Nothing is claimed. An app that showed no screen of its own says it is
+        // done with a release under its own id, and the page turns its launch held
+        // (phone_nav_tick) go on at once. Another token's release leaves the hold.
+        if (token != 0u &&
+            token == runtime->phone_nav_paused_app.load(std::memory_order_acquire))
+            runtime->phone_nav_paused.store(false, std::memory_order_release);
         return VISE_OK;
+    }
     if (token != 0u && lc.overlay_token != token)
         return VISE_ERR_NOT_FOUND;
     phone_lifecycle_clear_overlay_locked(lc);

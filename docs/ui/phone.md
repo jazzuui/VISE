@@ -225,8 +225,13 @@ the phone's own fill window**.
   the press on the old page first. Nothing turns while an overlay holds the phone, while home inputs
   are off, or after a launch (from a tile or `open_app`) until the next focus. An app that draws its
   own screen over the home sends no focus event when it closes: it should claim the phone with
-  `overlay_set` while its screen is up and release it when it closes, which ends that hold at once. A
-  fill always shows page 1, and removing apps clamps the page and returns to one page once they fit.
+  `overlay_set` while its screen is up and release it when it closes, which ends that hold at once.
+  An app that shows no screen of its own ends it when it is done with a release under its own app
+  id as the token, `overlay_set(id, false)`, even with nothing claimed. A release under another
+  token leaves the hold, so another app cannot end it while this one is open. Otherwise the pages
+  wait for the next focus; on a page with a single tile, where the focus cannot move, that is until
+  the phone is put away. A fill always shows page 1, and removing apps clamps the page and returns
+  to one page once they fit.
 - **Page turn writes.** A turn empties the grid list (count 0, changes +1, then the
   `_EVENTS_UI_NOTIFY_ARRAY_CLEARED` implementation `0x145A74BB0` itself, not the native `0x1444CC860`
   VISE hooks, so no fill window opens) and appends the page's tiles again, one append notify per
@@ -352,7 +357,7 @@ rectangle. Native live drawing on the phone glass remains unavailable.
 - **Phone geometry & open state (`vise.gameui.phone`):**
   - `vise.gameui.phone.is_open()` returns `true` while the phone home object is registered (lock-free, safe from both `vise.on_tick` and `vise.ui.on_hud`).
   - `vise.gameui.phone.screen_state()` returns a thread-safe lifecycle snapshot (`{ home_active, home_fill_active, native_overlay_busy, focused_app_id, focused_app_kind, focused_tile_id, focused_slot, home_fill_generation, home_clear_generation, home_change_generation, overlay_token, overlay_label }`), safe from both `vise.on_tick` and `vise.ui.on_hud`. Folder/shell mods can observe `home_active`, `home_clear_generation`, `home_fill_generation`, `home_change_generation`, `focused_app_kind` (`"none"`, `"vise_app"`, `"native_overlay"`, `"stock_app"`), and `native_overlay_busy` to detect phone closes and home-grid re-entries without relying on every native overlay to signal release.
-  - `vise.gameui.phone.overlay_set(token, active, label?)` lets a Luau or native C++ phone app optionally claim (`active = true`, non-zero `token`, optional UTF-8 `label` up to 63 bytes) or release (`active = false`) overlay ownership over the phone home screen. Active overlay state automatically clears on phone close/unregister, new home registration, home-grid clear/fill, core restart, and Luau script unload/reload. While it is claimed the home's pages don't turn, and releasing it lets them turn again at once (after a launch they otherwise wait for the next focus).
+  - `vise.gameui.phone.overlay_set(token, active, label?)` lets a Luau or native C++ phone app optionally claim (`active = true`, non-zero `token`, optional UTF-8 `label` up to 63 bytes) or release (`active = false`) overlay ownership over the phone home screen. Active overlay state automatically clears on phone close/unregister, new home registration, home-grid clear/fill, core restart, and Luau script unload/reload. While it is claimed the home's pages don't turn, and releasing it lets them turn again at once (after a launch they otherwise wait for the next focus; an app that shows no screen of its own ends that wait with a release under its own app id, even with nothing claimed).
   - `vise.gameui.phone.screen_rect()` returns the normalized `(x, y, w, h)` phone screen rectangle in `0..1` coordinates (defaults to `0.775, 0.445, 0.175, 0.485` for 16:9).
   - `vise.gameui.phone.set_screen_rect(x, y, w, h)` recalibrates the phone rect for ultrawide or custom aspect ratios.
 - **Overlay primitives & live streaming textures (`vise.ui` and `vise_core_get_ui_bridge`):**
