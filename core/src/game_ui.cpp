@@ -6594,16 +6594,16 @@ bool phone_has_stock_tile_in_range(
     return false;
 }
 
-// The stock app a clone opens, on the home. While a later page is up, ours
-// are written over the stock tiles: the ones saved when page 1 was left say
-// which stock apps there are.
+// The stock app a clone opens, on the home. While a later page is up (or a
+// turn was cut short), ours can be written over the stock tiles: the ones
+// saved when page 1 was left say which stock apps there are.
 bool phone_clone_stock_present(
     const GameUiRuntime::PhonePagination& pages,
     const PhoneGrid& grid,
     uint32_t stock_count,
     uint32_t stock_id) noexcept
 {
-    if (!pages.order_saved || pages.page_index == 0u)
+    if (!pages.order_saved)
         return phone_has_stock_tile_in_range(grid, stock_count, stock_id);
     for (uint32_t k = 0u; k < stock_count && k < pages.stock_saved.size(); ++k) {
         const auto& tile = pages.stock_saved[k];
@@ -7379,13 +7379,14 @@ bool phone_read_tile_fields(
 }
 
 // Stock tiles the game shows faded (unavailable apps): read from the grid
-// while the first page is up, else from the fields kept for the way back.
+// while the first page is up as the fill left it, else from the fields kept
+// for the way back (a turn cut short can leave tiles of ours on page 1).
 uint32_t phone_faded_stock(
     const GameUiRuntime::PhonePagination& pages,
     const PhoneGrid& grid,
     uint32_t stock_count) noexcept
 {
-    const bool covered = pages.order_saved && pages.page_index > 0u;
+    const bool covered = pages.order_saved;
     uint32_t faded = 0u;
     for (uint32_t k = 0u; k < stock_count && k < pages.stock_saved.size(); ++k) {
         GameUiRuntime::PhonePagination::SavedTile tile{};
@@ -7786,8 +7787,10 @@ bool phone_turn_page(
     bool holds_ui_lock,
     int32_t column_from = -1) noexcept
 {
+    // Each in-place tile write notifies its fields: without that call it would
+    // write them and fail, so a turn needs it before its first write.
     if (home == 0u || !runtime.game.phone_notify_appended || !runtime.game.phone_notify_cleared ||
-        !runtime.game.phone_array_store)
+        !runtime.game.phone_notify_field || !runtime.game.phone_array_store)
         return false;
 
     GameUiRuntime::PhonePagination pages{};
@@ -7898,6 +7901,38 @@ bool phone_turn_page(
         }
     }
 
+    // From the first write on, every way out keeps what the stock items and
+    // the storage show, a turn cut short too: the stock tiles are read once,
+    // on leaving page 1, so a later turn must not take tiles of ours for
+    // them, nor look for a wrapper where it no longer is.
+    struct PagesKeep {
+        GameUiRuntime& runtime;
+        const std::array<GameUiRuntime::PhonePagination::SavedTile,
+                         VISE_GAMEUI_PHONE_HOME_MAX>& saved;
+        const std::array<uint32_t, VISE_GAMEUI_PHONE_HOME_MAX>& at;
+        const bool& order_saved;
+        uint32_t stock;
+        bool armed;
+        uint32_t now() noexcept
+        {
+            armed = false;
+            uint32_t covered = 0u;
+            for (uint32_t k = 0u; k < stock; ++k)
+                covered += saved[k].written ? 1u : 0u;
+            std::lock_guard<std::mutex> guard(runtime.phone_mutex);
+            runtime.phone_pages.stock_saved = saved;
+            runtime.phone_pages.stock_overwritten = covered;
+            runtime.phone_pages.fill_slot_at = at;
+            runtime.phone_pages.order_saved = order_saved;
+            return covered;
+        }
+        ~PagesKeep() noexcept
+        {
+            if (armed)
+                (void)now();
+        }
+    } keep{runtime, saved, at, order_saved, stock, true};
+
     // The storage in that order, through the game's array store (a VM
     // reference store with its card mark). Nothing here allocates, so no
     // collection runs while a wrapper is briefly in two slots or in none, and
@@ -7940,10 +7975,6 @@ bool phone_turn_page(
             saved[k].written_dot = plan.tiles[i].dot;
         }
     }
-    uint32_t covered = 0u;
-    for (uint32_t k = 0u; k < stock; ++k)
-        covered += saved[k].written ? 1u : 0u;
-
     // A key turn's column waits for the view's focus reset from here on.
     if (column_from >= 0)
         phone_column_publish(runtime, static_cast<uint32_t>(column_from),
@@ -7967,13 +7998,7 @@ bool phone_turn_page(
 
     phone_commit_page_state(runtime, plan, plan.visible_slots, stock, grid.room,
                             pages.allocated_slots, pages.pager_icon_key);
-    {
-        std::lock_guard<std::mutex> guard(runtime.phone_mutex);
-        runtime.phone_pages.stock_saved = saved;
-        runtime.phone_pages.stock_overwritten = covered;
-        runtime.phone_pages.fill_slot_at = at;
-        runtime.phone_pages.order_saved = order_saved;
-    }
+    const uint32_t covered = keep.now();
 
     // No tile has the focus until the view's focus event: an app of ours lets
     // go of the pill, and the next focus says where the view put it.

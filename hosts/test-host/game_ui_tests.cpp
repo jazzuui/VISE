@@ -5988,6 +5988,38 @@ bool test_phone_app_multipage()
     CHECK(focus_stock(2u, 0x1002u));
     press(key_up);
     CHECK(grid_count() == 16u && tile_id(0u) == 0x1000u);
+    // A turn cut short keeps what it wrote. Page 2 writes app_7 into stock
+    // app 3's item, which is then of another class for a turn: Up puts the
+    // fill's order back and stock apps 0 and 1, and stops at app 3. The next
+    // turn finds the wrappers where that one left them and puts back only the
+    // stock tiles still covered. (Without the field notify a turn writes
+    // nothing at all: each in-place write would write its tile, then fail.)
+    const auto notify_field = runtime.game.phone_notify_field;
+    CHECK(focus_tile(13u, ids[1]));
+    runtime.game.phone_notify_field = nullptr;
+    press(key_down);
+    runtime.game.phone_notify_field = notify_field;
+    CHECK(grid_count() == 16u && tile_id(0u) == 0x1000u && tile_item(2u) == items[2]);
+    CHECK(focus_tile(13u, ids[1]));
+    press(key_down);
+    (void)view_reset(6u);
+    CHECK(grid_count() == 6u && tile_id(3u) == ids[7] && tile_item(2u) == app0_item);
+    *reinterpret_cast<void**>(items[3]) = wrapper_class;
+    CHECK(focus_tile(3u, ids[7]));
+    press(key_up);
+    CHECK(grid_count() == 6u && tile_id(0u) == 0x1000u && tile_id(1u) == 0x1001u &&
+          tile_item(2u) == items[2] && tile_item(12u) == app0_item && tile_id(3u) == ids[7]);
+    *reinterpret_cast<void**>(items[3]) = item_class;
+    CHECK(focus_tile(3u, ids[7]));
+    press(key_up);
+    (void)view_reset(16u);
+    CHECK(grid_count() == 16u);
+    for (uint32_t i = 0u; i < 12u; ++i)
+        CHECK(tile_item(i) == items[i] && tile_id(i) == 0x1000u + i &&
+              tile_label(i) == 0x2000u + i && tile_icon(i) == 0x3000ull + i);
+    CHECK(tile_item(12u) == app0_item && items[2][0x19u] == 0u);
+    for (uint32_t i = 0u; i < 4u; ++i)
+        CHECK(tile_id(12u + i) == ids[i]);
     CHECK(focus_tile(13u, ids[1]));
     press(key_down);
     CHECK(grid_count() == 6u && tile_id(0u) == ids[4]);
