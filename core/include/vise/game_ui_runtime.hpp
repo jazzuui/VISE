@@ -544,6 +544,9 @@ struct GameUiRuntime {
         bool overlay_active = false;
         uint32_t overlay_token = 0u;
         std::array<char, 64> overlay_label{};
+        // phone_nav_hold_serial when the claim up was made: its release ends
+        // only a hold that a launch made before it.
+        uint64_t overlay_hold_serial = 0u;
     };
     std::mutex phone_lifecycle_mutex; // leaf lock; never touch game memory while held
     PhoneLifecycle phone_lifecycle{};
@@ -597,13 +600,16 @@ struct GameUiRuntime {
     };
     PhoneNav phone_nav{};
     // Held to set the hold below, and from a check of whose hold it is to the
-    // clear that follows (an app's own release, the tick that meets a new home),
-    // so a release on the UI thread cannot clear a hold that a launch on the
-    // script thread made after the check. A plain clear and a read need no lock.
-    // Innermost: it may be taken under phone_mutex, never under
+    // clear that follows (an app's own release, a claim's release, the tick that
+    // meets a new home), so a release on the UI thread cannot clear a hold that a
+    // launch on the script thread made after the check. A plain clear and a read
+    // need no lock. Innermost: it may be taken under phone_mutex, never under
     // phone_lifecycle_mutex (a leaf), and nothing is taken under it.
     std::mutex phone_nav_hold_mutex;
     std::atomic<bool> phone_nav_paused{false};
+    // Counts the launches that made the hold, so a claim's release can tell a
+    // hold made before the claim (it ends) from one made while it was up.
+    std::atomic<uint64_t> phone_nav_hold_serial{0u};
     // The home a launch made that hold on. The tick that meets a new home ends only
     // a hold made on another home: a script can open an app before that tick.
     std::atomic<uint64_t> phone_nav_paused_home{0u};

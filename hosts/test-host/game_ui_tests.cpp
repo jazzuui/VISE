@@ -5938,6 +5938,23 @@ bool test_phone_app_multipage()
     CHECK(runtime.phone_nav_paused.load());
     CHECK(api->phone_overlay_set(api->ctx, ids[6], 0, nullptr) == VISE_OK);
     CHECK(!runtime.phone_nav_paused.load());
+    // A launch made while a screen is claimed holds past that claim's release,
+    // which ends only a hold made before the claim. A new label for the claim
+    // up is no new claim; another token's claim is one.
+    constexpr uint32_t screen_token = 0x53430001u;
+    constexpr uint32_t other_token = 0x53430002u;
+    CHECK(api->phone_overlay_set(api->ctx, screen_token, 1, "Screen") == VISE_OK);
+    CHECK(api->phone_open_app(api->ctx, ids[5], nullptr) == VISE_OK);
+    CHECK(api->phone_app_poll(api->ctx, ids[5], &opened) == VISE_OK && opened == ids[5]);
+    CHECK(api->phone_overlay_set(api->ctx, screen_token, 1, "Screen 2") == VISE_OK);
+    CHECK(api->phone_overlay_set(api->ctx, screen_token, 0, nullptr) == VISE_OK);
+    CHECK(runtime.phone_nav_paused.load());
+    CHECK(api->phone_overlay_set(api->ctx, screen_token, 1, "Screen") == VISE_OK);
+    CHECK(api->phone_open_app(api->ctx, ids[5], nullptr) == VISE_OK);
+    CHECK(api->phone_app_poll(api->ctx, ids[5], &opened) == VISE_OK && opened == ids[5]);
+    CHECK(api->phone_overlay_set(api->ctx, other_token, 1, "Other") == VISE_OK);
+    CHECK(api->phone_overlay_set(api->ctx, 0u, 0, nullptr) == VISE_OK);
+    CHECK(!runtime.phone_nav_paused.load());
     // Held again for what follows, where the next focus ends the hold.
     CHECK(api->phone_open_app(api->ctx, ids[5], nullptr) == VISE_OK);
     CHECK(api->phone_app_poll(api->ctx, ids[5], &opened) == VISE_OK && opened == ids[5]);

@@ -6750,13 +6750,15 @@ void phone_queue_launch(GameUiRuntime::PhoneApp& app) noexcept
 }
 
 // A launch holds the page turns until the next focus, a release
-// (api_phone_overlay_set) or the tick that meets another home (phone_nav_tick).
-// app_id is the app the launch opened: its own release ends the hold even with
-// nothing claimed. Set under phone_nav_hold_mutex, which a check of whose hold it
-// is keeps until its clear is done.
+// (api_phone_overlay_set; a claim's release ends a hold made before the claim)
+// or the tick that meets another home (phone_nav_tick). app_id is the app the
+// launch opened: its own release ends the hold even with nothing claimed. Set
+// under phone_nav_hold_mutex, which a check of whose hold it is keeps until its
+// clear is done.
 void phone_nav_hold(GameUiRuntime& runtime, uint64_t home, uint32_t app_id) noexcept
 {
     std::lock_guard<std::mutex> guard(runtime.phone_nav_hold_mutex);
+    runtime.phone_nav_hold_serial.fetch_add(1u, std::memory_order_acq_rel);
     runtime.phone_nav_paused_app.store(app_id, std::memory_order_release);
     runtime.phone_nav_paused_home.store(home, std::memory_order_release);
     runtime.phone_nav_paused.store(true, std::memory_order_release);
@@ -10832,6 +10834,10 @@ vise_status_t VISE_CALL api_phone_overlay_set(
         auto& lc = runtime->phone_lifecycle;
         if (lc.overlay_active && lc.overlay_token == token && lc.overlay_label == next_label)
             return VISE_OK;
+        // A new claim (not a new label for the one up) covers the holds that
+        // launches made so far; one made while it is up outlasts its release.
+        if (!lc.overlay_active || lc.overlay_token != token)
+            lc.overlay_hold_serial = runtime->phone_nav_hold_serial.load(std::memory_order_acquire);
         lc.overlay_active = true;
         lc.overlay_token = token;
         lc.overlay_label = next_label;
@@ -10857,12 +10863,17 @@ vise_status_t VISE_CALL api_phone_overlay_set(
     }
     if (token != 0u && lc.overlay_token != token)
         return VISE_ERR_NOT_FOUND;
+    const uint64_t claimed_at = lc.overlay_hold_serial;
     phone_lifecycle_clear_overlay_locked(lc);
     ++lc.home_change_generation;
+    guard.unlock();
     // The app's screen over the home is gone: the page turns a launch held
     // (until the next focus, phone_nav_tick) go on at once. An app that draws
-    // its own screen sends no focus event when it closes.
-    runtime->phone_nav_paused.store(false, std::memory_order_release);
+    // its own screen sends no focus event when it closes. A launch made while
+    // the screen was up (an app it opened) keeps its hold.
+    std::lock_guard<std::mutex> hold(runtime->phone_nav_hold_mutex);
+    if (runtime->phone_nav_hold_serial.load(std::memory_order_acquire) == claimed_at)
+        runtime->phone_nav_paused.store(false, std::memory_order_release);
     return VISE_OK;
 }
 
