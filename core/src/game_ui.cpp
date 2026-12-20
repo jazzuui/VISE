@@ -6594,6 +6594,26 @@ bool phone_has_stock_tile_in_range(
     return false;
 }
 
+// The stock app a clone opens, on the home. While a later page is up, ours
+// are written over the stock tiles: the ones saved when page 1 was left say
+// which stock apps there are.
+bool phone_clone_stock_present(
+    const GameUiRuntime::PhonePagination& pages,
+    const PhoneGrid& grid,
+    uint32_t stock_count,
+    uint32_t stock_id) noexcept
+{
+    if (!pages.order_saved || pages.page_index == 0u)
+        return phone_has_stock_tile_in_range(grid, stock_count, stock_id);
+    for (uint32_t k = 0u; k < stock_count && k < pages.stock_saved.size(); ++k) {
+        const auto& tile = pages.stock_saved[k];
+        if (tile.id == stock_id &&
+            (tile.label < text_hash_first || tile.label - text_hash_first >= text_hook_max_entries))
+            return true;
+    }
+    return false;
+}
+
 bool phone_sync_live_page(
     GameUiRuntime& runtime,
     uint64_t home,
@@ -6680,17 +6700,26 @@ bool phone_focus_field_written(GameUiRuntime& runtime, uint64_t home, uint64_t f
     // Not held by a focus of ours: a stock field like any other.
     if (focus.id == 0u || (which == 3 && !phone_focus_owns_open(focus)))
         return false;
+    // The script's value is the one a restore gives back, even when it is the
+    // one ours shows; only a different one is written over.
     uint32_t current = 0u;
+    bool rewrite = false;
     if (which < 2) {
         const uint32_t wanted = focus.shown_labels[static_cast<std::size_t>(which)];
-        if (!phone_read(field, current) || current == wanted || !phone_write(field, wanted))
+        if (!phone_read(field, current))
+            return true;
+        rewrite = current != wanted;
+        if (rewrite && !phone_write(field, wanted))
             return true;
     } else {
         uint8_t flag = 0u;
         const uint8_t wanted = which == 2 ? 1u : phone_focus_open(focus);
-        if (!phone_read(field, flag) || flag == wanted || !phone_write(field, wanted))
+        if (!phone_read(field, flag))
             return true;
         current = flag;
+        rewrite = flag != wanted;
+        if (rewrite && !phone_write(field, wanted))
+            return true;
     }
     {
         std::lock_guard<std::mutex> guard(runtime.phone_mutex);
@@ -6703,7 +6732,8 @@ bool phone_focus_field_written(GameUiRuntime& runtime, uint64_t home, uint64_t f
                     static_cast<uint8_t>(current);
         }
     }
-    (void)phone_notify_field(runtime, field);
+    if (rewrite)
+        (void)phone_notify_field(runtime, field);
     return true;
 }
 
@@ -7164,19 +7194,21 @@ void phone_build_page_plan(
     plan = {};
     std::array<GameUiRuntime::PhoneApp, phone_max_apps> snapshot{};
     std::size_t snapshot_count = 0u;
+    GameUiRuntime::PhonePagination pages{};
     {
         std::lock_guard<std::mutex> guard(runtime.phone_mutex);
         for (const auto& app : runtime.phone_apps) {
             if (app.active && app.id != exclude_id && snapshot_count < snapshot.size())
                 snapshot[snapshot_count++] = app;
         }
+        pages = runtime.phone_pages;
     }
 
     std::array<GameUiRuntime::PhoneApp, phone_max_apps> eligible{};
     std::size_t eligible_count = 0u;
     for (std::size_t i = 0u; i < snapshot_count; ++i) {
         if (snapshot[i].clone_of != 0u &&
-            !phone_has_stock_tile_in_range(grid, stock_count, snapshot[i].clone_of))
+            !phone_clone_stock_present(pages, grid, stock_count, snapshot[i].clone_of))
             continue;
         eligible[eligible_count++] = snapshot[i];
     }
@@ -7190,8 +7222,14 @@ void phone_build_page_plan(
     (void)pager_icon_key; // no pager tile with full pages
     const uint32_t clamped_room = std::min(grid_room, phone_grid_max_items);
     const uint32_t free_slots = clamped_room > stock_count ? clamped_room - stock_count : 0u;
-    if (eligible_count == 0u || clamped_room == 0u)
+    if (clamped_room == 0u)
         return;
+    if (eligible_count == 0u) {
+        // None of ours to show (a removal while paged): page 1 with the stock
+        // tiles alone. A refill counts from first_slot, so 0 would empty it.
+        plan.first_slot = stock_count;
+        return;
+    }
 
     auto make_app_spec = [](const GameUiRuntime::PhoneApp& app) noexcept -> PhoneTileSpec {
         PhoneTileSpec spec{};

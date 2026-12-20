@@ -6248,6 +6248,69 @@ bool test_phone_app_multipage()
     CHECK(api->phone_open_app(api->ctx, all_ids.front(), nullptr) == VISE_ERR_UNAVAILABLE);
     *reinterpret_cast<uint32_t*>(list + 0x10u) = 17u;
     CHECK(api->phone_home_apps(api->ctx, &snapshot) == VISE_ERR_UNAVAILABLE && !snapshot.count);
+    fields[0x40u] = 1u;
+
+    // A removal while paged that leaves none of ours to show keeps page 1 with
+    // its stock tiles. A clone counts only while the stock app it opens is on
+    // the home, so a clone of a stock app that left shows nowhere.
+    uint32_t clone_gone = 0u;
+    CHECK(api->phone_app_add_clone(api->ctx, "clone_gone", "Gone", 0x1123ull, 0x1003u,
+                                   &clone_gone) == VISE_OK);
+    reset_stock_grid(15u);
+    trigger_fill();
+    CHECK(grid_count() == 16u && tile_id(15u) == all_ids.front());
+    CHECK(api->phone_home_apps(api->ctx, &snapshot) == VISE_OK && snapshot.page_count == 2u);
+    *reinterpret_cast<uint32_t*>(items[3] + 8u) = 0x1F03u; // the script swaps stock app 3 out
+    CHECK(api->phone_app_remove(api->ctx, all_ids.front()) == VISE_OK);
+    CHECK(grid_count() == 15u);
+    for (uint32_t i = 0u; i < 15u; ++i)
+        CHECK(tile_item(i) == items[i]);
+    CHECK(api->phone_home_apps(api->ctx, &snapshot) == VISE_OK && snapshot.page_count == 1u);
+    CHECK(api->phone_app_remove(api->ctx, clone_gone) == VISE_OK);
+
+    // A clone on page 1 is still there on the way back from page 2: while a
+    // later page is up, its stock app is found among the saved stock tiles.
+    uint32_t clone_five = 0u;
+    CHECK(api->phone_app_add_clone(api->ctx, "clone_five", "Five", 0x1124ull, 0x1005u,
+                                   &clone_five) == VISE_OK);
+    std::array<uint32_t, 5> more{};
+    for (uint32_t i = 0u; i < more.size(); ++i) {
+        const std::string name = "more_" + std::to_string(i);
+        CHECK(api->phone_app_add(api->ctx, name.c_str(), name.c_str(), 0x1130ull + i, &more[i]) ==
+              VISE_OK);
+    }
+    reset_stock_grid(12u);
+    trigger_fill();
+    // Page 1: the stock tiles, the clone (stock app 5's tile), more_0..2;
+    // page 2: more_3 and more_4.
+    CHECK(grid_count() == 16u && tile_id(12u) == 0x1005u && tile_id(13u) == more[0] &&
+          tile_id(15u) == more[2]);
+    CHECK(focus_tile(13u, more[0]));
+    press(key_down);
+    CHECK(grid_count() == 2u && tile_id(0u) == more[3] && tile_id(1u) == more[4]);
+    CHECK(focus_tile(0u, more[3]));
+    press(key_up);
+    CHECK(grid_count() == 16u && tile_id(5u) == 0x1005u && tile_id(12u) == 0x1005u &&
+          tile_id(13u) == more[0] && tile_id(15u) == more[2]);
+
+    // A script write of the value an app of ours shows is still the script's
+    // newest: a focus leaving ours gives that back, not the value from before.
+    CHECK(focus_stock(9u, 0x1009u));
+    fields[0x98u] = 0u; // the script greys Select out for that stock app
+    CHECK(focus_tile(14u, more[1]));
+    CHECK(fields[0x98u] == 1u);
+    fields[0x98u] = 1u; // and writes 1 itself while ours has the focus
+    {
+        uint64_t field_args[1] = {reinterpret_cast<uint64_t>(fields) + 0x98u};
+        void* field_cell[1] = {field_args};
+        game_ui_phone_field_changed(field_cell, nullptr);
+    }
+    CHECK(fields[0x98u] == 1u);
+    CHECK(focus_stock(10u, 0x100Au));
+    CHECK(fields[0x98u] == 1u);
+    CHECK(api->phone_app_remove(api->ctx, clone_five) == VISE_OK);
+    for (const uint32_t id : more)
+        CHECK(api->phone_app_remove(api->ctx, id) == VISE_OK);
     game_ui_set_phone_key_source(nullptr);
 
     game_ui_phone_event_original().store(nullptr);
