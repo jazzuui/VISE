@@ -129,6 +129,7 @@ struct Fake {
     uint8_t* phone_bound_object = nullptr;
     uint8_t* phone_grown_array = nullptr;
     bool phone_peek_has_event = false;
+    void (*phone_lock_hook)() = nullptr; // runs inside the next phone_lock
 };
 
 Fake g_fake;
@@ -566,6 +567,10 @@ void fake_settings_value_change(void*, void*)
 void fake_phone_lock(void* lock)
 {
     g_fake.calls.push_back(lock == &g_fake.lock_object ? "phone_lock" : "phone_lock?");
+    if (const auto hook = g_fake.phone_lock_hook) {
+        g_fake.phone_lock_hook = nullptr;
+        hook();
+    }
 }
 
 void fake_phone_unlock(void* lock)
@@ -6005,6 +6010,47 @@ bool test_phone_app_multipage()
     CHECK(focus_stock(2u, 0x1002u));
     press(key_up);
     CHECK(grid_count() == 16u && tile_id(0u) == 0x1000u);
+    // An overlay claimed after the tick looked, while the turn waited for the
+    // UI lock (the render thread can claim one then), calls the turn off.
+    static decltype(api) lock_api = nullptr;
+    static bool lock_claimed = false;
+    static constexpr uint32_t late_token = 0x4C540001u;
+    lock_api = api;
+    lock_claimed = false;
+    CHECK(focus_tile(13u, ids[1]));
+    tick();
+    keys[key_down] = true;
+    tick();
+    keys[key_down] = false;
+    for (int i = 1; i < release_ticks; ++i)
+        tick();
+    g_fake.phone_lock_hook = +[]() {
+        lock_claimed = lock_api->phone_overlay_set(lock_api->ctx, late_token, 1, "Late") == VISE_OK;
+    };
+    tick();
+    CHECK(lock_claimed && g_fake.phone_lock_hook == nullptr);
+    CHECK(grid_count() == 16u && tile_id(0u) == 0x1000u && tile_id(13u) == ids[1]);
+    CHECK(api->phone_overlay_set(api->ctx, late_token, 0, nullptr) == VISE_OK);
+    // So does a launch made meanwhile.
+    static uint32_t lock_open = 0u;
+    lock_open = ids[2];
+    lock_claimed = false;
+    CHECK(focus_tile(13u, ids[1]));
+    tick();
+    keys[key_down] = true;
+    tick();
+    keys[key_down] = false;
+    for (int i = 1; i < release_ticks; ++i)
+        tick();
+    g_fake.phone_lock_hook = +[]() {
+        lock_claimed = lock_api->phone_open_app(lock_api->ctx, lock_open, nullptr) == VISE_OK;
+    };
+    tick();
+    CHECK(lock_claimed && runtime.phone_nav_paused.load());
+    CHECK(grid_count() == 16u && tile_id(0u) == 0x1000u && tile_id(13u) == ids[1]);
+    CHECK(api->phone_app_poll(api->ctx, ids[2], &opened) == VISE_OK && opened == ids[2]);
+    CHECK(api->phone_overlay_set(api->ctx, ids[2], 0, nullptr) == VISE_OK);
+    CHECK(!runtime.phone_nav_paused.load());
     // A turn cut short keeps what it wrote. Page 2 writes app_7 into stock
     // app 3's item, which is then of another class for a turn: Up puts the
     // fill's order back and stock apps 0 and 1, and stops at app 3. The next

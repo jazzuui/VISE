@@ -7903,6 +7903,20 @@ bool phone_turn_page(
         }
     }
 
+    // A key turn (only it names a column) looks again, right before its first
+    // write, for a screen claimed or an app launched since the tick looked: a
+    // claim can come from the render thread, while the turn waited for the UI
+    // lock. One that comes after this finds the page turned.
+    if (column_from >= 0) {
+        bool overlay = false;
+        {
+            std::lock_guard<std::mutex> guard(runtime.phone_lifecycle_mutex);
+            overlay = runtime.phone_lifecycle.overlay_active;
+        }
+        if (overlay || runtime.phone_nav_paused.load(std::memory_order_acquire))
+            return false;
+    }
+
     // From the first write on, every way out keeps what the stock items and
     // the storage show, a turn cut short too: the stock tiles are read once,
     // on leaving page 1, so a later turn must not take tiles of ours for
