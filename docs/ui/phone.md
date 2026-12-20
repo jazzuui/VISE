@@ -223,10 +223,10 @@ the phone's own fill window**.
   loaded, read only while the open home has more than one page). The press arms the turn, and the
   page turns five ticks after the key comes up unless the focus moved meanwhile, so the view takes
   the press on the old page first. Nothing turns while an overlay holds the phone, while home inputs
-  are off, or after a launch until the next focus. An app that draws its own screen over the home
-  sends no focus event when it closes: it should claim the phone with `overlay_set` while its screen
-  is up and release it when it closes, which ends that hold at once. A fill always shows page 1, and
-  removing apps clamps the page and returns to one page once they fit.
+  are off, or after a launch (from a tile or `open_app`) until the next focus. An app that draws its
+  own screen over the home sends no focus event when it closes: it should claim the phone with
+  `overlay_set` while its screen is up and release it when it closes, which ends that hold at once. A
+  fill always shows page 1, and removing apps clamps the page and returns to one page once they fit.
 - **Page turn writes.** A turn empties the grid list (count 0, changes +1, then the
   `_EVENTS_UI_NOTIFY_ARRAY_CLEARED` implementation `0x145A74BB0` itself, not the native `0x1444CC860`
   VISE hooks, so no fill window opens) and appends the page's tiles again, one append notify per

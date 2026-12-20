@@ -5858,10 +5858,18 @@ bool test_phone_app_multipage()
     // After a launch the pages hold until the next focus (an app is open).
     press(key_up);
     CHECK(grid_count() == 6u);
+    // So does a launch through the API, and the next focus ends that hold too.
+    CHECK(focus_tile(1u, ids[5]));
+    CHECK(api->phone_open_app(api->ctx, ids[5], nullptr) == VISE_OK);
+    CHECK(api->phone_app_poll(api->ctx, ids[5], &opened) == VISE_OK && opened == ids[5]);
+    press(key_up);
+    CHECK(grid_count() == 6u);
     // The script sets stock app 0's dot meanwhile (its item shows app_4 now).
     items[0][0x18u] = 1u;
     // Up on the top row: page 1, the stock tiles back, the focus on the bottom row.
+    // A refused launch through the API starts no hold.
     CHECK(focus_tile(1u, ids[5]));
+    CHECK(api->phone_open_app(api->ctx, 0u, "no_such_app") == VISE_ERR_NOT_FOUND);
     press(key_up);
     // The view's reset picks the first tile; VISE turns the pick to the bottom
     // row's tile in the column the turn came from (slot 1: slot 13), once.

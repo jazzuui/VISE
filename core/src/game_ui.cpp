@@ -10304,6 +10304,9 @@ vise_status_t VISE_CALL api_phone_open_app(void* ctx, uint32_t id, const char* n
         if (app.locked || app.pending_launches == (std::numeric_limits<uint32_t>::max)())
             return VISE_ERR_UNAVAILABLE;
         phone_queue_launch(app);
+        // The app is open, as after a launch from its tile: the pages hold
+        // until the next focus or the app's overlay release.
+        runtime.phone_nav_paused.store(true, std::memory_order_release);
         return VISE_OK;
     }
     // A stock launch depends on the script's focused controller.
