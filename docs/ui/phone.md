@@ -227,11 +227,12 @@ the phone's own fill window**.
   own screen over the home sends no focus event when it closes: it should claim the phone with
   `overlay_set` while its screen is up and release it when it closes, which ends that hold at once.
   An app that shows no screen of its own ends it when it is done with a release under its own app
-  id as the token, `overlay_set(id, false)`, even with nothing claimed. A release under another
-  token leaves the hold, so another app cannot end it while this one is open. Otherwise the pages
-  wait for the next focus; on a page with a single tile, where the focus cannot move, that is until
-  the phone is put away. A fill always shows page 1, and removing apps clamps the page and returns
-  to one page once they fit.
+  id as the token, `overlay_set(id, false)`, even with nothing claimed. While nothing is claimed,
+  a release under another token leaves the hold, so another app cannot end it that way while this
+  one is open; releasing a claimed overlay (under its token, or token 0) ends the hold, whichever
+  app claimed it. Otherwise the pages wait for the next focus; on a page with a single tile, where
+  the focus cannot move, that is until the phone is put away. A fill always shows page 1, and
+  removing apps clamps the page and returns to one page once they fit.
 - **Page turn writes.** A turn empties the grid list (count 0, changes +1, then the
   `_EVENTS_UI_NOTIFY_ARRAY_CLEARED` implementation `0x145A74BB0` itself, not the native `0x1444CC860`
   VISE hooks, so no fill window opens) and appends the page's tiles again, one append notify per
