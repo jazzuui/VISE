@@ -211,18 +211,22 @@ the phone's own fill window**.
 - **Pages.** When the eligible custom apps fit in the home grid's free slots (`room - stock_count`),
   VISE places every app directly in deterministic registration order with no extra tiles. With more,
   the apps go on pages. Page 1 is the stock tiles and as many apps as fit after them. Every later
-  page shows up to `room` (16) apps of ours from slot 0, written over the stock tiles while it is up:
+  page shows up to `room` (16) apps of ours from slot 0, less one for each stock app the game shows
+  faded (unavailable; 14 with two of them), written over the stock tiles while it is up:
   only the six fields VISE writes (id, label, icon, dot, enabled, pulse). The stock fields are kept
   and written back on page 1, with a dot the script changed meanwhile.
-- **Turning a page.** Down while the focus is on the grid's bottom row shows the next page, and Up
-  on its top row the one before. The keys are the arrow keys (`GetAsyncKeyState`, while the game
-  window is in front) and a controller's D-pad or its left stick past half way and more up or down
-  than sideways (XInput, through the XInput module the title loaded, read only while the open home
-  has more than one page). The press arms the turn, and the page turns five ticks after the key comes
-  up unless the focus moved meanwhile, so the view takes the press on the old page first. Nothing
-  turns while an overlay holds the phone, while home inputs are off, or after a launch until the next
-  focus. A fill always shows page 1, and removing apps clamps the page and returns to one page once
-  they fit.
+- **Turning a page.** Down while the focus is on the grid's bottom row shows the next page, and Up on
+  its top row the one before (Down from a tile with nothing below it, above a short last row, moves
+  the focus to the page's last tile: the view does that itself). The keys are the arrow keys
+  (`GetAsyncKeyState`, while the game window is in front) and a controller's D-pad or its left stick
+  past half way and more up or down than sideways (XInput, through the XInput module the title
+  loaded, read only while the open home has more than one page). The press arms the turn, and the
+  page turns five ticks after the key comes up unless the focus moved meanwhile, so the view takes
+  the press on the old page first. Nothing turns while an overlay holds the phone, while home inputs
+  are off, or after a launch until the next focus. An app that draws its own screen over the home
+  sends no focus event when it closes: it should claim the phone with `overlay_set` while its screen
+  is up and release it when it closes, which ends that hold at once. A fill always shows page 1, and
+  removing apps clamps the page and returns to one page once they fit.
 - **Page turn writes.** A turn empties the grid list (count 0, changes +1, then the
   `_EVENTS_UI_NOTIFY_ARRAY_CLEARED` implementation `0x145A74BB0` itself, not the native `0x1444CC860`
   VISE hooks, so no fill window opens) and appends the page's tiles again, one append notify per
@@ -230,21 +234,22 @@ the phone's own fill window**.
   the view's focus. All wrappers of a paged home are allocated inside the fill window (unused ones
   stay parked in the GC-scanned array storage), so turns never allocate.
   An unavailable stock app's faded look stays with its wrapper, whatever its item says, so on a later
-  page a faded wrapper in sight trades places with a parked unfaded one through the array store
-  `0x143DFDBB0` (it card-marks), and page 1 puts the fill's order back. Page turns leave the home's
-  fill and clear generations alone (`screen_state()` sees no new fill).
-- **The column on a turn.** Down from the bottom row lands on the new page's top row and Up from
-  the top row on its bottom row, in the column the turn came from (on the page's last tile when that
-  column is short). After the refill, the view's focus reset (the call at `0x1457CEFB6`) asks the
-  focus pick `0x14232F000` for the panel's first tile. A detour on the pick, for that caller only,
-  changes the result to the tile in the turn's column, once per turn and within a second. The pick's
-  result is 24 bytes: the tile widget, its child index, -1, the position and -1; on the phone grid's
-  panel class (vtable `0x14631B7F0`, children count `+0x16C`, array `+0x170`, a tile's parent at
-  `+0x70`) the position is the child index. The reset then focuses the tile and stores the position
-  at the navigator's `+0x19C/+0x1A0`, which the arrow keys move from. The hook goes in only when the
-  reset's pick and focus calls (49 bytes at `0x1457CEFA7`) match 1.0.2.1; without it a turn lands on
-  the first tile. When no focus event follows a turn within 30 ticks, VISE takes the tile the reset
-  focused as focused.
+  page a faded wrapper in sight trades places with a parked unfaded one (the page holds one tile
+  fewer for each, so there is always one) through the array store `0x143DFDBB0` (it card-marks),
+  and page 1 puts the fill's order back. Page turns leave the home's fill and clear generations
+  alone (`screen_state()` sees no new fill).
+- **The column on a turn.** Down lands on the new page's top row and Up on the lowest tile of the
+  column (the bottom row, or the row above a short one), in the column the turn came from (on the
+  page's last tile when it has fewer tiles than that). After the refill, the view's focus reset
+  (the call at `0x1457CEFB6`) asks the focus pick `0x14232F000` for the panel's first tile. A detour
+  on the pick, for that caller only, changes the result to the tile in the turn's column, once per
+  turn and within a second. The pick's result is 24 bytes: the tile widget, its child index, -1, the
+  position and -1; on the phone grid's panel class (vtable `0x14631B7F0`, children count `+0x16C`,
+  array `+0x170`, a tile's parent at `+0x70`) the position is the child index. The reset then focuses
+  the tile and stores the position at the navigator's `+0x19C/+0x1A0`, which the arrow keys move
+  from. The hook goes in only when the reset's pick and focus calls (49 bytes at `0x1457CEFA7`) match
+  1.0.2.1; without it a turn lands on the first tile. When no focus event follows a turn within 30
+  ticks, VISE takes the tile the reset focused as focused.
 - **API.** `phone.app_add(name, label, icon_key)` returns a stable synthetic ID. Pass a
   nonzero key from `picture_load` or a known title asset. The C bridge returns
   `UNAVAILABLE` with the assigned ID if the home is closed. The Lua bridge returns
@@ -263,6 +268,12 @@ the phone's own fill window**.
   gets what the phone script writes for a stock app it locks: `+0x44` `0x29A913F4` (the lock line,
   "not available"), `+0x48` `0xFF4552BE`, `+0x98` 0. Taken at the next focus. Launches are still
   reported; refusing them is the caller's.
+- **Select.** `+0x98` is the home's Select (the script writes 0 for a stock app it locks or shows
+  unavailable, and then the A button does nothing). The focus of one of ours, clones aside, never
+  reaches the script, so VISE writes 1 there while an unlocked app of ours has the focus (0 while a
+  locked one does), keeps what the script writes meanwhile, and puts the script's value back when the
+  focus leaves. Before that, a turn from an unavailable stock app (the flower app on page 1's bottom
+  row in the late game) left Select greyed out on every later page until the phone was put away.
 - **Live words on a stock screen.** A screen reads its words once, when it builds. `phone.label_watch(hash)`
   records the field the script writes that label hash to (at the notified field or 2/4 bytes after it);
   `phone.label_show(hash, other)` writes another label hash there and notifies, so the UI looks the text up
@@ -341,7 +352,7 @@ rectangle. Native live drawing on the phone glass remains unavailable.
 - **Phone geometry & open state (`vise.gameui.phone`):**
   - `vise.gameui.phone.is_open()` returns `true` while the phone home object is registered (lock-free, safe from both `vise.on_tick` and `vise.ui.on_hud`).
   - `vise.gameui.phone.screen_state()` returns a thread-safe lifecycle snapshot (`{ home_active, home_fill_active, native_overlay_busy, focused_app_id, focused_app_kind, focused_tile_id, focused_slot, home_fill_generation, home_clear_generation, home_change_generation, overlay_token, overlay_label }`), safe from both `vise.on_tick` and `vise.ui.on_hud`. Folder/shell mods can observe `home_active`, `home_clear_generation`, `home_fill_generation`, `home_change_generation`, `focused_app_kind` (`"none"`, `"vise_app"`, `"native_overlay"`, `"stock_app"`), and `native_overlay_busy` to detect phone closes and home-grid re-entries without relying on every native overlay to signal release.
-  - `vise.gameui.phone.overlay_set(token, active, label?)` lets a Luau or native C++ phone app optionally claim (`active = true`, non-zero `token`, optional UTF-8 `label` up to 63 bytes) or release (`active = false`) overlay ownership over the phone home screen. Active overlay state automatically clears on phone close/unregister, new home registration, home-grid clear/fill, core restart, and Luau script unload/reload.
+  - `vise.gameui.phone.overlay_set(token, active, label?)` lets a Luau or native C++ phone app optionally claim (`active = true`, non-zero `token`, optional UTF-8 `label` up to 63 bytes) or release (`active = false`) overlay ownership over the phone home screen. Active overlay state automatically clears on phone close/unregister, new home registration, home-grid clear/fill, core restart, and Luau script unload/reload. While it is claimed the home's pages don't turn, and releasing it lets them turn again at once (after a launch they otherwise wait for the next focus).
   - `vise.gameui.phone.screen_rect()` returns the normalized `(x, y, w, h)` phone screen rectangle in `0..1` coordinates (defaults to `0.775, 0.445, 0.175, 0.485` for 16:9).
   - `vise.gameui.phone.set_screen_rect(x, y, w, h)` recalibrates the phone rect for ultrawide or custom aspect ratios.
 - **Overlay primitives & live streaming textures (`vise.ui` and `vise_core_get_ui_bridge`):**

@@ -6608,6 +6608,22 @@ uint32_t phone_focus_shown(const GameUiRuntime::PhoneFocus& focus, std::size_t f
     return field == 0u ? phone_locked_label : phone_locked_narration;
 }
 
+// Select (the home's app_enabled) while one of ours has the focus: 0 for a
+// locked app, 1 for any other app of ours. Our focus event never reaches the
+// script, which would leave the last stock app's value there: 0 after an
+// unavailable one, so Select stayed greyed out on a page of ours and Accept
+// did nothing. A clone's focus goes on to the script, which writes the value
+// of the stock app the clone opens.
+bool phone_focus_owns_open(const GameUiRuntime::PhoneFocus& focus) noexcept
+{
+    return focus.id != 0u && (focus.locked || !focus.clone);
+}
+
+uint8_t phone_focus_open(const GameUiRuntime::PhoneFocus& focus) noexcept
+{
+    return focus.locked ? 0u : 1u;
+}
+
 void restore_phone_focus(GameUiRuntime& runtime, uint64_t home)
 {
     GameUiRuntime::PhoneFocus focus;
@@ -6633,8 +6649,8 @@ void restore_phone_focus(GameUiRuntime& runtime, uint64_t home)
     if (phone_read(field, flag) && flag == 1u && phone_write(field, focus.previous_visible))
         notify(reinterpret_cast<void*>(static_cast<uintptr_t>(field)));
     const uint64_t enabled = home + phone_field_app_enabled;
-    if (focus.locked && phone_read(enabled, flag) && flag == 0u &&
-        phone_write(enabled, focus.previous_open))
+    if (phone_focus_owns_open(focus) && phone_read(enabled, flag) &&
+        flag == phone_focus_open(focus) && phone_write(enabled, focus.previous_open))
         notify(reinterpret_cast<void*>(static_cast<uintptr_t>(enabled)));
 }
 
@@ -6662,7 +6678,7 @@ bool phone_focus_field_written(GameUiRuntime& runtime, uint64_t home, uint64_t f
         focus = runtime.phone_focus;
     }
     // Not held by a focus of ours: a stock field like any other.
-    if (focus.id == 0u || (which == 3 && !focus.locked))
+    if (focus.id == 0u || (which == 3 && !phone_focus_owns_open(focus)))
         return false;
     uint32_t current = 0u;
     if (which < 2) {
@@ -6671,7 +6687,7 @@ bool phone_focus_field_written(GameUiRuntime& runtime, uint64_t home, uint64_t f
             return true;
     } else {
         uint8_t flag = 0u;
-        const uint8_t wanted = which == 2 ? 1u : 0u;
+        const uint8_t wanted = which == 2 ? 1u : phone_focus_open(focus);
         if (!phone_read(field, flag) || flag == wanted || !phone_write(field, wanted))
             return true;
         current = flag;
@@ -6887,10 +6903,11 @@ void phone_event_checked(void* user)
     const uint64_t narration = home + phone_field_narration_label;
     const uint64_t visible = home + phone_field_show_app_name;
     const uint64_t enabled = home + phone_field_app_enabled;
+    const bool owns_open = phone_focus_owns_open(focus);
     if (!phone_read(label, focus.previous_labels[0]) ||
         !phone_read(narration, focus.previous_labels[1]) ||
         !phone_read(visible, focus.previous_visible) ||
-        (focus.locked && !phone_read(enabled, focus.previous_open)))
+        (owns_open && !phone_read(enabled, focus.previous_open)))
         return;
     focus.shown_labels = {phone_focus_shown(focus, 0u), phone_focus_shown(focus, 1u)};
     if (cycle_count > 1u && !focus.locked) {
@@ -6912,12 +6929,12 @@ void phone_event_checked(void* user)
                               static_cast<int32_t>(focus.slot));
     if (!phone_write(label, focus.shown_labels[0]) ||
         !phone_write(narration, focus.shown_labels[1]) || !phone_write(visible, uint8_t{1u}) ||
-        (focus.locked && !phone_write(enabled, uint8_t{0u})))
+        (owns_open && !phone_write(enabled, phone_focus_open(focus))))
         return;
     notify(reinterpret_cast<void*>(static_cast<uintptr_t>(label)));
     notify(reinterpret_cast<void*>(static_cast<uintptr_t>(narration)));
     notify(reinterpret_cast<void*>(static_cast<uintptr_t>(visible)));
-    if (focus.locked)
+    if (owns_open)
         notify(reinterpret_cast<void*>(static_cast<uintptr_t>(enabled)));
     // A clone's focus goes on to the script: it records the focused stock app
     // that a launch opens.
@@ -7141,6 +7158,7 @@ void phone_build_page_plan(
     uint32_t requested_page,
     uint64_t pager_icon_key,
     uint32_t exclude_id,
+    uint32_t faded_stock,
     PhonePagePlan& plan) noexcept
 {
     plan = {};
@@ -7188,12 +7206,15 @@ void phone_build_page_plan(
     };
 
     // Full pages (no pager tile): the first page is the stock apps and as many
-    // of ours as fit after them; every later page shows a whole grid of ours
-    // from slot 0, written over the stock tiles while it is up. Down on the
-    // bottom row and Up on the top row turn the pages (phone_nav_tick).
+    // of ours as fit after them; every later page shows a grid of ours from
+    // slot 0, written over the stock tiles while it is up. An unavailable stock
+    // app's wrapper keeps its faded look whatever its item says, so a later
+    // page holds one tile fewer for each and parks those wrappers out of sight
+    // (phone_turn_page). Down on the bottom row and Up on the top row turn the
+    // pages (phone_nav_tick).
     const std::size_t first = std::min<std::size_t>(eligible_count, free_slots);
     const std::size_t rest = eligible_count - first;
-    const uint32_t full = clamped_room;
+    const uint32_t full = clamped_room - std::min(faded_stock, clamped_room - 1u);
     const uint32_t page_count =
         1u + static_cast<uint32_t>((rest + static_cast<std::size_t>(full) - 1u) /
                                    static_cast<std::size_t>(full));
@@ -7304,6 +7325,27 @@ bool phone_read_tile_fields(
            phone_read(field + phone_item_dot, out.dot) &&
            phone_read(field + phone_item_enabled, out.enabled) &&
            phone_read(field + phone_item_pulse, out.pulse);
+}
+
+// Stock tiles the game shows faded (unavailable apps): read from the grid
+// while the first page is up, else from the fields kept for the way back.
+uint32_t phone_faded_stock(
+    const GameUiRuntime::PhonePagination& pages,
+    const PhoneGrid& grid,
+    uint32_t stock_count) noexcept
+{
+    const bool covered = pages.order_saved && pages.page_index > 0u;
+    uint32_t faded = 0u;
+    for (uint32_t k = 0u; k < stock_count && k < pages.stock_saved.size(); ++k) {
+        GameUiRuntime::PhonePagination::SavedTile tile{};
+        if (covered)
+            tile = pages.stock_saved[k];
+        else if (!phone_read_tile_fields(grid, k, tile))
+            continue;
+        if (tile.enabled == 0u)
+            ++faded;
+    }
+    return faded;
 }
 
 bool phone_write_slot_in_place(
@@ -7518,8 +7560,13 @@ uint32_t phone_column_slot(uint32_t from, bool down, uint32_t count) noexcept
     if (count == 0u)
         return 0u;
     const uint32_t last = count - 1u;
-    const uint32_t row = down ? 0u : last / phone_grid_columns * phone_grid_columns;
-    return (std::min)(row + from % phone_grid_columns, last);
+    const uint32_t column = from % phone_grid_columns;
+    if (column > last)
+        return last; // fewer tiles than the column: the page's last tile
+    if (down)
+        return column; // the top row
+    // The column's lowest tile: the bottom row, or the row above a short one.
+    return column + (last - column) / phone_grid_columns * phone_grid_columns;
 }
 
 // On the game thread, right before a key turn's refill: the turn's column
@@ -7677,8 +7724,9 @@ bool phone_focus_tile(GameUiRuntime& runtime, uint64_t home, uint32_t slot) noex
 //
 // An unavailable stock app's faded look stays with its wrapper, whatever its
 // item says. On a later page such a wrapper in sight trades places in the
-// storage with a parked unfaded one (one of ours first), so no tile of ours
-// shows faded; the first page puts the storage back in the fill's order.
+// storage with a parked unfaded one (one of ours first; the page holds one
+// tile fewer for each, so there is one), so no tile of ours shows faded; the
+// first page puts the storage back in the fill's order.
 bool phone_turn_page(
     GameUiRuntime& runtime,
     uint64_t home,
@@ -7710,7 +7758,7 @@ bool phone_turn_page(
 
     PhonePagePlan plan{};
     phone_build_page_plan(runtime, grid, stock, grid.room, requested_page, pages.pager_icon_key,
-                          exclude_id, plan);
+                          exclude_id, phone_faded_stock(pages, grid, stock), plan);
     if (plan.page_index == 0u ? plan.visible_slots > pages.allocated_slots
                               : plan.visible_slots > wrappers)
         return false;
@@ -7886,13 +7934,15 @@ bool phone_sync_live_page(
 
 // Page turns from the keyboard or a controller, on the game thread: Down while
 // the focus is on the grid's bottom row shows the next page, Up on its top row
-// the one before. The press arms the turn and the page turns after the key
-// comes up, so the view has taken the press on the old page (where it moves
-// nothing). The focus is taken from the tick before the key went down, so a
-// press that moves the focus onto that row does not turn the page as well,
-// and a focus that moves while the key is down calls the turn off. Nothing
-// turns while an overlay holds the phone, the home takes no input, or after a
-// launch until the next focus (an app is open over the home).
+// the one before. (Down from a tile with nothing below it, above a short last
+// row, moves the focus to the page's last tile: the view does that itself.)
+// The press arms the turn and the page turns after the key comes up, so the
+// view has taken the press on the old page (where it moves nothing). The
+// focus is taken from the tick before the key went down, so a press that
+// moves the focus onto that row does not turn the page as well, and a focus
+// that moves while the key is down calls the turn off. Nothing turns while an
+// overlay holds the phone, the home takes no input, or after a launch until
+// the next focus or an overlay's release (an app is open over the home).
 struct PhoneNavCall {
     GameUiRuntime& runtime;
     uint64_t home;
@@ -8248,7 +8298,8 @@ bool flush_phone_apps(GameUiRuntime& runtime, uint64_t home) noexcept
 
     PhonePagePlan plan{};
     // A fill brings fresh stock tiles: it always shows the first page.
-    phone_build_page_plan(runtime, grid, stock_count, grid.room, 0u, pager_icon_key, 0u, plan);
+    phone_build_page_plan(runtime, grid, stock_count, grid.room, 0u, pager_icon_key, 0u,
+                          phone_faded_stock(pages, grid, stock_count), plan);
     if (plan.visible_slots == 0u) {
         phone_commit_page_state(runtime, plan, 0u, stock_count, grid.room, allocated_slots,
                                 pager_icon_key);
@@ -10695,6 +10746,10 @@ vise_status_t VISE_CALL api_phone_overlay_set(
         return VISE_ERR_NOT_FOUND;
     phone_lifecycle_clear_overlay_locked(lc);
     ++lc.home_change_generation;
+    // The app's screen over the home is gone: the page turns a launch held
+    // (until the next focus, phone_nav_tick) go on at once. An app that draws
+    // its own screen sends no focus event when it closes.
+    runtime->phone_nav_paused.store(false, std::memory_order_release);
     return VISE_OK;
 }
 

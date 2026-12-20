@@ -310,10 +310,11 @@ GameUI.phone.remove(kind, id) -> boolean, err?
 `kind` for `remove` is `"app"`, `"contact"`, `"reminder"`, `"message"`,
 `"post"` or `"picture"`. Option shapes are in the provider contract below.
 
-Apps that don't fit in the home grid's free slots go on pages of 16, up to
-32 apps. Down on the bottom row shows the next page and Up on the top row the
-one before (arrow keys, a controller's D-pad or left stick), landing in the
-same column. Accept launches an app through its existing `on_open` callback.
+Apps that don't fit in the home grid's free slots go on pages of up to 16 (one
+fewer for each stock app the game shows greyed out), up to 32 apps. Down on
+the bottom row shows the next page and Up on the top row the one before (arrow
+keys, a controller's D-pad or left stick), landing in the same column. Accept
+launches an app through its existing `on_open` callback.
 
 For a companion device, use `vise.gameui.phone.home_apps()`, `unlocked_apps()`,
 `selected_app()` and `home_status()` on a script tick. Use `open_app(id_or_name)`

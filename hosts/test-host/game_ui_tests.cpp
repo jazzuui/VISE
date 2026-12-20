@@ -5519,8 +5519,8 @@ bool test_phone_stored_messages()
 }
 
 // Page turns keep the column: Down lands on the new page's top row and Up on
-// its bottom row, in the column the turn came from; a short column lands on
-// the page's last tile.
+// the column's lowest tile (the bottom row, or the row above a short one); a
+// page with fewer tiles than the column lands on its last tile.
 bool test_phone_column_slot()
 {
     struct Case {
@@ -5535,12 +5535,18 @@ bool test_phone_column_slot()
         {15u, true, 5u, 3u},
         {15u, true, 3u, 2u},   // column 3 on a page of three: its last tile
         {13u, true, 1u, 0u},
+        {11u, true, 2u, 1u},   // column 3 on a page of two
         {0u, false, 16u, 12u}, // column 0 back to a full page
         {2u, false, 16u, 14u},
-        {3u, false, 14u, 13u}, // a bottom row of two: column 3 is short
+        {3u, false, 14u, 11u}, // a bottom row of two: column 3 ends a row higher
+        {2u, false, 14u, 10u},
+        {1u, false, 14u, 13u},
+        {0u, false, 14u, 12u},
         {1u, false, 6u, 5u},
         {0u, false, 6u, 4u},
+        {2u, false, 6u, 2u},   // column 2 has one tile on a page of six
         {3u, false, 4u, 3u},   // a page of one row
+        {3u, false, 2u, 1u},   // a page of two: column 3 is short
         {2u, false, 0u, 0u},
     };
     for (const Case& c : cases)
@@ -5611,7 +5617,8 @@ bool test_phone_app_multipage()
             *reinterpret_cast<uint32_t*>(items[i] + 8u) = 0x1000u + i;
             *reinterpret_cast<uint32_t*>(items[i] + 0xCu) = 0x2000u + i;
             *reinterpret_cast<uint64_t*>(items[i] + 0x10u) = 0x3000u + i;
-            std::memset(items[i] + 0x18u, 0, 8u); // a fresh tile: no dot, enabled 0, no pulse
+            std::memset(items[i] + 0x18u, 0, 8u); // a fresh tile: no dot, no pulse,
+            items[i][0x19u] = 1u;                 // and an available app
             *reinterpret_cast<void**>(array + 0x28u + i * 8u) = wrappers[i];
         }
     };
@@ -6055,19 +6062,143 @@ bool test_phone_app_multipage()
     CHECK(shows_page(20u, 12u));
     game_ui_set_phone_pad_source(nullptr);
 
-    // One free slot: page 1 shows one app of ours, every later page 16, and
-    // page turns never allocate. Up from page 2.. brings the stock tiles back.
+    // Late game with unavailable apps: 14 stock tiles in room 16, stock apps
+    // 4 and 12 faded. Their wrappers keep that look, so a later page holds 14
+    // apps and parks both out of sight: 32 apps make pages of 2, 14, 14 and 2.
+    reset_stock_grid(14u);
+    items[4][0x19u] = 0u;
+    items[12][0x19u] = 0u;
+    trigger_fill();
+    const uint32_t pool_late = g_fake.phone_pool_used;
+    CHECK(grid_count() == 16u && tile_id(14u) == all_ids[0] && tile_id(15u) == all_ids[1]);
+    CHECK(api->phone_home_apps(api->ctx, &snapshot) == VISE_OK && snapshot.page_count == 4u &&
+          snapshot.free_slots == 2u);
+    auto shows_late_page = [&](uint32_t first, uint32_t count) {
+        if (grid_count() != count)
+            return false;
+        for (uint32_t k = 0u; k < count; ++k) {
+            if (tile_id(k) != all_ids[first + k] || tile_item(k) == items[4] ||
+                tile_item(k) == items[12] || tile_item(k)[0x19u] != 1u)
+                return false;
+        }
+        return true;
+    };
+    // The script greys Select out (app_enabled 0) when an unavailable stock
+    // app has the focus, and a turn from stock app 12 leaves that there. Our
+    // focus never reaches the script, so VISE gives Select back for an app of
+    // ours, and the script's value when the focus leaves it.
+    CHECK(focus_stock(12u, 0x100Cu));
+    fields[0x98u] = 0u;
+    press(key_down);
+    CHECK(shows_late_page(2u, 14u));
+    CHECK(view_reset(14u).widget == view_tiles[0]);
+    CHECK(fields[0x98u] == 0u);
+    CHECK(focus_tile(0u, all_ids[2]));
+    CHECK(fields[0x98u] == 1u);
+    fields[0x98u] = 0u; // the script writes it while ours has the focus
+    {
+        uint64_t field_args[1] = {reinterpret_cast<uint64_t>(fields) + 0x98u};
+        void* field_cell[1] = {field_args};
+        game_ui_phone_field_changed(field_cell, nullptr);
+    }
+    CHECK(fields[0x98u] == 1u);
+    // The app on stock app 12's slot opens like any other.
+    CHECK(focus_tile(12u, all_ids[14]));
+    CHECK(fields[0x98u] == 1u);
+    CHECK(launch_focused());
+    CHECK(api->phone_app_poll(api->ctx, all_ids[14], &opened) == VISE_OK && opened == all_ids[14]);
+    // An app with its own screen over the home sends no focus event when it
+    // closes. Its overlay holds the pages while it is up, and releasing it ends
+    // the hold the launch set, so Down on the bottom row turns at once.
+    press(key_down);
+    CHECK(shows_late_page(2u, 14u));
+    constexpr uint32_t kit_token = 0x504B0001u;
+    CHECK(api->phone_overlay_set(api->ctx, kit_token, 1, "Kit") == VISE_OK);
+    press(key_down);
+    CHECK(shows_late_page(2u, 14u));
+    CHECK(api->phone_overlay_set(api->ctx, kit_token, 0, nullptr) == VISE_OK);
+    press(key_down);
+    CHECK(shows_late_page(16u, 14u));
+    CHECK(view_reset(14u).widget == view_tiles[0]);
+    CHECK(focus_tile(0u, all_ids[16]));
+    press(key_up);
+    CHECK(shows_late_page(2u, 14u));
+    CHECK(view_reset(14u).widget == view_tiles[12]);
+    CHECK(focus_tile(12u, all_ids[14]));
+    // Down from slot 10 turns nothing: nothing is below it, and there the
+    // view takes the focus to the page's last tile itself. Down from that
+    // one turns, in its column.
+    CHECK(focus_tile(10u, all_ids[12]));
+    press(key_down);
+    CHECK(shows_late_page(2u, 14u));
+    CHECK(focus_tile(13u, all_ids[15]));
+    press(key_down);
+    CHECK(shows_late_page(16u, 14u));
+    CHECK(view_reset(14u).widget == view_tiles[1]);
+    // Up from slots 2 and 3: page 2 at their column's lowest tile, slots 10
+    // and 11 (the page ends in a row of two).
+    CHECK(focus_tile(2u, all_ids[18]));
+    press(key_up);
+    CHECK(shows_late_page(2u, 14u));
+    CHECK(view_reset(14u).widget == view_tiles[10]);
+    CHECK(focus_tile(13u, all_ids[15]));
+    press(key_down);
+    CHECK(shows_late_page(16u, 14u));
+    CHECK(view_reset(14u).widget == view_tiles[1]);
+    CHECK(focus_tile(3u, all_ids[19]));
+    press(key_up);
+    CHECK(shows_late_page(2u, 14u));
+    CHECK(view_reset(14u).widget == view_tiles[11]);
+    // To page 3 again, and from its slot 13 to the last page, which has two
+    // tiles: column 1 lands on slot 1.
+    CHECK(focus_tile(13u, all_ids[15]));
+    press(key_down);
+    CHECK(shows_late_page(16u, 14u));
+    CHECK(view_reset(14u).widget == view_tiles[1]);
+    CHECK(focus_tile(13u, all_ids[29]));
+    press(key_down);
+    CHECK(shows_late_page(30u, 2u));
+    CHECK(view_reset(2u).widget == view_tiles[1]);
+    CHECK(fields[0x98u] == 0u); // a turn gives the script's value back
+    // Down on the last page turns nothing.
+    CHECK(focus_tile(1u, all_ids[31]));
+    press(key_down);
+    CHECK(shows_late_page(30u, 2u));
+    CHECK(g_fake.phone_pool_used == pool_late);
+    // Up from each top row back to page 1: its stock tiles and their faded
+    // wrappers are back in place.
+    CHECK(focus_tile(0u, all_ids[30]));
+    press(key_up);
+    CHECK(shows_late_page(16u, 14u));
+    CHECK(view_reset(14u).widget == view_tiles[12]);
+    CHECK(focus_tile(0u, all_ids[16]));
+    press(key_up);
+    CHECK(shows_late_page(2u, 14u));
+    CHECK(view_reset(14u).widget == view_tiles[12]);
+    CHECK(focus_tile(0u, all_ids[2]));
+    press(key_up);
+    CHECK(view_reset(16u).widget == view_tiles[12]);
+    CHECK(grid_count() == 16u && tile_item(4u) == items[4] && tile_item(12u) == items[12] &&
+          items[4][0x19u] == 0u && items[12][0x19u] == 0u && tile_id(14u) == all_ids[0] &&
+          tile_id(15u) == all_ids[1]);
+    CHECK(g_fake.phone_pool_used == pool_late);
+    CHECK(fields[0x98u] == 0u);
+    fields[0x98u] = 1u;
+
+    // One free slot, and stock app 0 unavailable (faded): page 1 shows one app
+    // of ours, every later page 15, and page turns never allocate. Up from
+    // page 2.. brings the stock tiles back.
     for (const uint32_t total : {32u, 10u, 3u, 2u, 1u}) {
         while (all_ids.size() > total) {
             CHECK(api->phone_app_remove(api->ctx, all_ids.back()) == VISE_OK);
             all_ids.pop_back();
         }
         reset_stock_grid(15u);
-        items[1][0x19u] = 1u;
+        items[0][0x19u] = 0u;
         trigger_fill();
         const uint32_t fixed = g_fake.phone_pool_used;
         CHECK(grid_count() == 16u && tile_id(15u) == all_ids[0]);
-        const uint32_t pages = 1u + (total - 1u + 15u) / 16u;
+        const uint32_t pages = 1u + (total - 1u + 14u) / 15u;
         CHECK(api->phone_home_apps(api->ctx, &snapshot) == VISE_OK);
         CHECK(snapshot.free_slots == 1u && snapshot.page_count == pages && snapshot.page_index == 0u &&
               snapshot.count == 16u);
@@ -6079,10 +6210,10 @@ bool test_phone_app_multipage()
         CHECK(focus_tile(15u, all_ids[0]));
         for (uint32_t page = 1u; page < pages; ++page) {
             press(key_down);
-            const uint32_t on_page = std::min<uint32_t>(16u, static_cast<uint32_t>(total - seen));
+            const uint32_t on_page = std::min<uint32_t>(15u, static_cast<uint32_t>(total - seen));
             CHECK(grid_count() == on_page);
             for (uint32_t k = 0u; k < on_page; ++k)
-                CHECK(tile_id(k) == all_ids[seen + k]);
+                CHECK(tile_id(k) == all_ids[seen + k] && tile_item(k) != items[0]);
             CHECK(focus_tile(on_page - 1u, all_ids[seen + on_page - 1u]));
             seen += on_page;
             CHECK(g_fake.phone_pool_used == fixed);

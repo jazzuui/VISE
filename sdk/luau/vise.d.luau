@@ -7837,6 +7837,7 @@ type ViseGameUiPhoneApi = {
     screen_state: () -> (ViseGameUiPhoneState | boolean, string?),
     -- Claims (active = true) or releases (active = false) overlay occupancy over the phone home screen.
     -- Auto-resets on phone close, home-grid clear/fill, core restart, and script unload.
+    -- Home pages don't turn while it is claimed; releasing it lets them turn again at once.
     overlay_set: (token: number?, active: boolean, label: string?) -> (boolean, string?),
 }
 

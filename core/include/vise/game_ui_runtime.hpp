@@ -1080,9 +1080,10 @@ struct GameUiPhonePad {
 using GameUiPhonePadFn = bool (*)(GameUiPhonePad& pad) noexcept;
 void game_ui_set_phone_key_source(GameUiPhoneKeyFn fn) noexcept;
 void game_ui_set_phone_pad_source(GameUiPhonePadFn fn) noexcept;
-// Page turns keep the column: Down from the bottom row lands on the new
-// page's top row and Up from the top row on its bottom row, in the column the
-// turn came from (on the page's last tile when that column is short).
+// Page turns keep the column: Down lands on the new page's top row and Up on
+// the column's lowest tile (the bottom row, or the row above a short one), in
+// the column the turn came from (on the page's last tile when the page has
+// fewer tiles than that).
 uint32_t game_ui_phone_column_slot(uint32_t from, bool down, uint32_t count) noexcept;
 // What the view's focus pick (0x14232F000) fills in. On the phone grid's
 // panel the position is the child index and both second values are -1.
